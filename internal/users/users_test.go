@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Miista/albumarr/internal/db"
+	"github.com/Miista/soulseerr/internal/db"
 )
 
 func open(t *testing.T) (*Directory, string) {
@@ -98,6 +98,43 @@ func TestApproverFlagSurvivesTouchesAndRestarts(t *testing.T) {
 	}
 	if err := d.SetApprover("s", false); err != nil || d.IsApprover("s") {
 		t.Errorf("removing it: %v", err)
+	}
+}
+
+func TestSoulSyncProfileLinkSurvivesTouchesAndCanBeUndone(t *testing.T) {
+	d, _ := open(t)
+	if _, err := d.Touch("s", "Søren", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.SoulSyncProfile("s"); ok {
+		t.Fatal("a new user is not linked")
+	}
+	one := int64(1)
+	if err := d.SetSoulSyncProfile("s", &one); err != nil {
+		t.Fatal(err)
+	}
+	d.now = func() time.Time { return time.Now().Add(2 * time.Hour) } // force a write
+	if _, err := d.Touch("s", "Søren G", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := d.SoulSyncProfile("s"); !ok || id != 1 {
+		t.Errorf("after a sign-in: %d, %v", id, ok)
+	}
+	if u := list(t, d)[0]; u.SoulSyncProfile == nil || *u.SoulSyncProfile != 1 {
+		t.Errorf("listed as %+v", u)
+	}
+	if err := d.SetSoulSyncProfile("s", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.SoulSyncProfile("s"); ok {
+		t.Error("unlinking should clear it")
+	}
+	zero := int64(0)
+	if err := d.SetSoulSyncProfile("s", &zero); err == nil {
+		t.Error("profile 0 is not a profile")
+	}
+	if err := d.SetSoulSyncProfile("nobody", &one); err != ErrNotFound {
+		t.Errorf("unknown user: %v", err)
 	}
 }
 

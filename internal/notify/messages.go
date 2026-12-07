@@ -3,8 +3,8 @@ package notify
 import (
 	"strings"
 
-	"github.com/Miista/albumarr/internal/coverart"
-	"github.com/Miista/albumarr/internal/requests"
+	"github.com/Miista/soulseerr/internal/coverart"
+	"github.com/Miista/soulseerr/internal/requests"
 )
 
 // Event is something that happened to a request.
@@ -27,29 +27,29 @@ const (
 )
 
 // Compose writes the notification for an event: a title, a body, and where a tap
-// should lead. appURL, when set, is where albumarr is reached.
+// should lead. appURL, when set, is where soulseerr is reached.
 func Compose(e Event, who Audience, appURL string, poster bool) Message {
 	r := e.Request
 	m := Message{}
 	artist := r.Artist
 	switch e.Type {
 	case Pending:
-		m.Title = "New request: " + r.Title
+		m.Title = "New request: " + r.Subject()
 		m.Body = artist + "\nAsked by " + r.Requester.Name + ". Waiting for approval."
 		m.Click = link(appURL, "#/approvals")
 	case AutoApproved:
-		m.Title = "Approved automatically: " + r.Title
+		m.Title = "Approved automatically: " + r.Subject()
 		m.Body = artist + "\nRequested by " + r.Requester.Name + ", who can approve their own requests."
 		m.Click = albumLink(appURL, r)
 	case Approved:
-		m.Title = "Approved: " + r.Title
+		m.Title = "Approved: " + r.Subject()
 		m.Body = artist + "\n" + e.Actor.Name + " approved it."
 		if who == Shared {
 			m.Body = artist + "\n" + e.Actor.Name + " approved " + r.Requester.Name + "'s request."
 		}
 		m.Click = albumLink(appURL, r)
 	case Declined:
-		m.Title = "Declined: " + r.Title
+		m.Title = "Declined: " + r.Subject()
 		m.Body = artist + "\n" + e.Actor.Name + " declined it."
 		if who == Shared {
 			m.Body = artist + "\n" + e.Actor.Name + " declined " + r.Requester.Name + "'s request."
@@ -58,32 +58,29 @@ func Compose(e Event, who Audience, appURL string, poster bool) Message {
 			m.Body += "\nReason: " + r.DeclineReason
 		}
 		m.Click = link(appURL, "#/requests")
-	case Available:
-		m.Title = "Available: " + r.Title
-		m.Body = artist + "\nEvery track is in your library."
-		if who == Shared {
-			m.Body = artist + "\nEvery track is in the library. Requested by " + r.Requester.Name + "."
-		}
-		m.Click = albumLink(appURL, r)
 	case Failed:
 		// It stands for the approval as well, so it says that first.
-		m.Title = "Approved, but it could not be started: " + r.Title
-		m.Body = artist + "\nIt was approved, but starting it failed, so it will not begin by itself."
+		m.Title = "Approved, starting later: " + r.Subject()
+		m.Body = artist + "\nIt was approved and is in SoulSync, which was busy, so it starts with SoulSync's next run."
 		m.Click = albumLink(appURL, r)
 	}
-	if poster && r.AlbumID != "" {
-		m.Attach = coverart.DefaultBase + "/release-group/" + r.AlbumID + "/front-500"
+	if rg := r.ReleaseGroup(); poster && rg != "" {
+		m.Attach = coverart.DefaultBase + "/release-group/" + rg + "/front-500"
 	}
 	return m
 }
 
-// albumLink opens the album's sheet. The ID is a UUID (checked when the request
+// albumLink opens the album's sheet, or for a playlist the requests page. The ID is a UUID (checked when the request
 // was made), so nothing in it can break out of the address.
 func albumLink(appURL string, r requests.Record) string {
 	if r.AlbumID == "" {
 		return ""
 	}
-	return link(appURL, "#album="+r.AlbumID)
+	rg := r.ReleaseGroup()
+	if rg == "" {
+		return link(appURL, "#/requests") // a playlist has no page of its own
+	}
+	return link(appURL, "#album="+rg)
 }
 
 // link joins the application's address and a page, or is empty when the address

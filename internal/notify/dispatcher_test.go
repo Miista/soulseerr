@@ -10,7 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/Miista/albumarr/internal/requests"
+	"github.com/Miista/soulseerr/internal/requests"
 )
 
 type rig struct {
@@ -33,7 +33,7 @@ func newRig(t *testing.T) *rig {
 	set := NewSettings(st, fs, log)
 	if _, err := set.Patch(context.Background(), Patch{
 		Enabled: bp(true), URL: sp("https://ntfy.example.com"), Topic: sp("approvers"), Auth: sp("token"), Token: sp("tk_secret_value"),
-		Priority: ip(4), Tags: sp("eyes"), AppURL: sp("http://albumarr.example:8768"),
+		Priority: ip(4), Tags: sp("eyes"), AppURL: sp("http://soulseerr.example:8768"),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,6 @@ func TestWhoHearsAboutWhat(t *testing.T) {
 		"an automatic approval goes to the shared channel only":    {Event{Type: AutoApproved, Request: record(), Actor: alice}, []string{"approvers"}},
 		"an approval goes to the shared channel and the requester": {Event{Type: Approved, Request: record(), Actor: anna}, []string{"approvers", "alice-phone"}},
 		"a decline goes to both, with the reason":                  {Event{Type: Declined, Request: record(), Actor: anna}, []string{"approvers", "alice-phone"}},
-		"availability has no actor and goes to both":               {Event{Type: Available, Request: record()}, []string{"approvers", "alice-phone"}},
 		"a failed search goes to both":                             {Event{Type: Failed, Request: record(), Actor: anna}, []string{"approvers", "alice-phone"}},
 		"nobody is told about their own action":                    {Event{Type: Approved, Request: record(), Actor: alice}, []string{"approvers"}},
 	} {
@@ -127,7 +126,7 @@ func TestARequesterOnlyGetsTheEventsTheyChose(t *testing.T) {
 	r := newRig(t)
 	r.st.SetPrefs("sub-alice", "alice-phone", []Type{Declined})
 	r.d.Notify(Event{Type: Approved, Request: record(), Actor: anna})
-	r.d.Notify(Event{Type: Available, Request: record()})
+	r.d.Notify(Event{Type: Failed, Request: record(), Actor: anna})
 	if got := r.topics(t); !eq(got, []string{"approvers", "approvers"}) {
 		t.Errorf("alice chose only declines, so she hears nothing else: %v", got)
 	}
@@ -191,7 +190,7 @@ func TestMessagesCarryTheAgentsPriorityTagsLinksAndCredentials(t *testing.T) {
 	if !strings.Contains(shared.Body, "anna declined alice's request") || !strings.Contains(mine.Body, "anna declined it") || !strings.Contains(mine.Body, "Reason: Already own it") {
 		t.Errorf("each reads for its audience:\n%q\n%q", shared.Body, mine.Body)
 	}
-	if mine.Click != "http://albumarr.example:8768/#/requests" {
+	if mine.Click != "http://soulseerr.example:8768/#/requests" {
 		t.Errorf("click %q", mine.Click)
 	}
 }
@@ -283,5 +282,5 @@ func TestObserveMapsTheFlowsEvents(t *testing.T) {
 }
 
 func titleStart(t Type) string {
-	return map[Type]string{Pending: "New request", AutoApproved: "Approved automatically", Approved: "Approved:", Declined: "Declined", Failed: "Approved, but"}[t]
+	return map[Type]string{Pending: "New request", AutoApproved: "Approved automatically", Approved: "Approved:", Declined: "Declined", Failed: "Approved, starting later"}[t]
 }

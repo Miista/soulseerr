@@ -3,7 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"github.com/Miista/albumarr/internal/coverart"
+	"github.com/Miista/soulseerr/internal/coverart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,9 +12,10 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/Miista/albumarr/internal/auth"
-	"github.com/Miista/albumarr/internal/catalog"
-	"github.com/Miista/albumarr/internal/requests"
+	"github.com/Miista/soulseerr/internal/auth"
+	"github.com/Miista/soulseerr/internal/catalog"
+	"github.com/Miista/soulseerr/internal/requests"
+	"github.com/Miista/soulseerr/internal/soulsync"
 )
 
 const (
@@ -52,7 +53,7 @@ func TestDecisionsNeedTheCSRFHeaderToo(t *testing.T) {
 		rq := &fakeRequests{}
 		for name, hdr := range map[string]map[string]string{
 			"no header":  nil,
-			"cross-site": {"X-Albumarr": "1", "Sec-Fetch-Site": "cross-site"},
+			"cross-site": {"X-Soulseerr": "1", "Sec-Fetch-Site": "cross-site"},
 		} {
 			if rec := postBody(muxWith(rq, adminAuth()), tc.path, tc.body, hdr); rec.Code != 403 || rq.calls != 0 {
 				t.Errorf("%s %s: %d calls=%d: an approver's browser tricked by another site must not decide", tc.path, name, rec.Code, rq.calls)
@@ -99,6 +100,8 @@ func TestDecisionErrorsMapToTheRightStatus(t *testing.T) {
 		"not allowed":         {requests.ErrForbidden, http.StatusForbidden},
 		"Lidarr is down":      {catalog.ErrUnavailable, http.StatusServiceUnavailable},
 		"requests turned off": {catalog.ErrRequestsDisabled, http.StatusForbidden},
+		"read-only SoulSync":  {soulsync.ErrReadOnlyKey, http.StatusServiceUnavailable},
+		"nobody's playlist":   {&requests.NoProfileError{Name: "bob"}, http.StatusUnprocessableEntity},
 	} {
 		for _, path := range []string{"/api/requests/7/approve", "/api/requests/7/decline"} {
 			rec := postBody(muxWith(&fakeRequests{err: tc.err}, adminAuth()), path, `{}`, sameOrigin)
@@ -148,7 +151,7 @@ func TestAScopeTheRoleMayNotReadIs403(t *testing.T) {
 func searchRig(albums []catalog.Album, pending map[string]requests.Record, role auth.Role) (*http.ServeMux, *fakeRequests) {
 	rq := &fakeRequests{pending: pending}
 	mux := http.NewServeMux()
-	New(&fakeCatalog{res: catalog.SearchResult{Albums: albums, LibraryOK: true}}, &fakeCovers{}, &fakeSettings{}, as(role), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
+	New(&fakeCatalog{res: catalog.SearchResult{Albums: albums, LibraryOK: true}}, &fakeCovers{}, as(role), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
 	return mux, rq
 }
 
@@ -194,7 +197,7 @@ func TestAFailedPendingLookupOnlyCostsTheChip(t *testing.T) {
 func detailRig(d catalog.Detail, pending map[string]requests.Record, role auth.Role) *http.ServeMux {
 	rq := &fakeRequests{pending: pending}
 	mux := http.NewServeMux()
-	New(&fakeCatalog{detail: d}, &fakeCovers{}, &fakeSettings{}, as(role), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
+	New(&fakeCatalog{detail: d}, &fakeCovers{}, as(role), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
 	return mux
 }
 
@@ -221,10 +224,10 @@ func TestApproversSeeTheWaitingRequestOnTheSheet(t *testing.T) {
 	}
 }
 
-func TestTheSheetLeavesAnAlbumLidarrKnowsAlone(t *testing.T) {
-	d := catalog.Detail{Album: catalog.Album{ID: id1, Status: catalog.StatusRequested}}
+func TestTheSheetLeavesAnAlbumInTheLibraryAlone(t *testing.T) {
+	d := catalog.Detail{Album: catalog.Album{ID: id1, Status: catalog.StatusAvailable}}
 	rec := get(detailRig(d, map[string]requests.Record{id1: {ID: 5}}, auth.Admin), "/api/album/"+id1)
-	if !strings.Contains(rec.Body.String(), `"status":"requested"`) || strings.Contains(rec.Body.String(), "pendingRequest") {
+	if !strings.Contains(rec.Body.String(), `"status":"available"`) || strings.Contains(rec.Body.String(), "pendingRequest") {
 		t.Errorf("%s", rec.Body)
 	}
 }
@@ -232,7 +235,7 @@ func TestTheSheetLeavesAnAlbumLidarrKnowsAlone(t *testing.T) {
 func TestTheSheetWorksWhenTheRecordsCannotBeRead(t *testing.T) {
 	rq := &fakeRequests{pendingErr: errors.New("boom")}
 	mux := http.NewServeMux()
-	New(&fakeCatalog{detail: catalog.Detail{Album: catalog.Album{ID: id1}, CanRequest: true}}, &fakeCovers{}, &fakeSettings{}, adminAuth(), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
+	New(&fakeCatalog{detail: catalog.Detail{Album: catalog.Album{ID: id1}, CanRequest: true}}, &fakeCovers{}, adminAuth(), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
 	rec := get(mux, "/api/album/"+id1)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"canRequest":true`) {
 		t.Errorf("%d %s", rec.Code, rec.Body)
@@ -292,13 +295,13 @@ func TestAnAlbumLidarrDoesNotKnowIsA422(t *testing.T) {
 
 func earlierRig(d catalog.Detail, rq *fakeRequests, who auth.Role) http.Handler {
 	mux := http.NewServeMux()
-	New(&fakeCatalog{detail: d}, &fakeCovers{}, &fakeSettings{}, as(who), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
+	New(&fakeCatalog{detail: d}, &fakeCovers{}, as(who), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
 	return mux
 }
 
 func TestTheSheetSaysAnAlbumWasApprovedBeforeWhenLidarrNoLongerWantsIt(t *testing.T) {
 	at := time.Date(2026, 10, 12, 20, 59, 0, 0, time.UTC)
-	d := catalog.Detail{Album: catalog.Album{ID: id1, Status: catalog.StatusInLidarr}, CanRequest: true}
+	d := catalog.Detail{Album: catalog.Album{ID: id1}, CanRequest: true}
 	earlier := requests.Record{ID: 9, State: requests.Approved, Requester: requests.Person{Sub: "sub-user", Name: "Cindy"}, CreatedAt: at.Add(-time.Hour), DecidedAt: &at}
 	body := get(earlierRig(d, &fakeRequests{lastApproved: earlier}, auth.User), "/api/album/"+id1).Body.String()
 	if !strings.Contains(body, `"earlierApproval":{"at":"2026-10-12T20:59:00Z","byYou":true}`) {
@@ -340,7 +343,7 @@ func TestDeletingARequestNeedsTheHeaderAndMapsTheServicesAnswers(t *testing.T) {
 		rq := &fakeRequests{err: c.err}
 		mux := muxWith(rq, as(auth.User))
 		req := httptest.NewRequest("DELETE", "/api/requests/7", nil)
-		req.Header.Set("X-Albumarr", "1")
+		req.Header.Set("X-Soulseerr", "1")
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		if rec.Code != c.want || rq.deleted != 7 {
@@ -349,13 +352,13 @@ func TestDeletingARequestNeedsTheHeaderAndMapsTheServicesAnswers(t *testing.T) {
 	}
 	rq := &fakeRequests{}
 	rec := httptest.NewRecorder()
-	muxWith(rq, as(auth.Admin)).ServeHTTP(rec, httptest.NewRequest("DELETE", "/api/requests/7", nil)) // no X-Albumarr
+	muxWith(rq, as(auth.Admin)).ServeHTTP(rec, httptest.NewRequest("DELETE", "/api/requests/7", nil)) // no X-Soulseerr
 	if rec.Code != http.StatusForbidden || rq.deleted != 0 {
 		t.Errorf("without the header: %d, deleted %d", rec.Code, rq.deleted)
 	}
 	rec = httptest.NewRecorder()
 	req := httptest.NewRequest("DELETE", "/api/requests/abc", nil)
-	req.Header.Set("X-Albumarr", "1")
+	req.Header.Set("X-Soulseerr", "1")
 	muxWith(rq, as(auth.Admin)).ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("a bad id: %d", rec.Code)
@@ -366,7 +369,7 @@ const artistPath = "/api/artist/b8a7c51f-362c-4dcb-a259-bc6e0095f0a6"
 
 func artistRig(rq *fakeRequests, fa *fakeArtists, who auth.Role) *http.ServeMux {
 	mux := http.NewServeMux()
-	New(&fakeCatalog{}, &fakeCovers{}, &fakeSettings{}, as(who), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Artists(fa).Routes(mux)
+	New(&fakeCatalog{}, &fakeCovers{}, as(who), &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Artists(fa).Routes(mux)
 	return mux
 }
 
@@ -384,7 +387,7 @@ func TestArtistSearchReturnsTheHitsAndValidatesTheQuery(t *testing.T) {
 		}
 	}
 	fa.err = errors.New("dial tcp 10.0.0.1: secret")
-	if rec := get(mux, "/api/artists?q=ed"); rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "secret") {
+	if rec := get(mux, "/api/artists?q=ed"); rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "secret") {
 		t.Errorf("a failure: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -413,7 +416,7 @@ func TestAnArtistsPageErrors(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want int
-	}{{catalog.ErrInvalidID, 400}, {catalog.ErrNotInMetadata, 404}, {errors.New("metadata: secret"), 502}} {
+	}{{catalog.ErrInvalidID, 400}, {catalog.ErrNotInMetadata, 404}, {errors.New("metadata: secret"), 503}} {
 		rec := get(artistRig(&fakeRequests{}, &fakeArtists{err: c.err}, auth.User), artistPath)
 		if rec.Code != c.want || strings.Contains(rec.Body.String(), "secret") {
 			t.Errorf("%v: %d %s", c.err, rec.Code, rec.Body)
@@ -423,7 +426,7 @@ func TestAnArtistsPageErrors(t *testing.T) {
 
 func TestArtistRoutesAre404WhenNotSetUp(t *testing.T) {
 	mux := http.NewServeMux()
-	New(&fakeCatalog{}, &fakeCovers{}, &fakeSettings{}, as(auth.User), &fakeUsers{}, &fakeRequests{}, &fakeIssues{}, zerolog.Nop()).Routes(mux)
+	New(&fakeCatalog{}, &fakeCovers{}, as(auth.User), &fakeUsers{}, &fakeRequests{}, &fakeIssues{}, zerolog.Nop()).Routes(mux)
 	for _, p := range []string{"/api/artists?q=ed", artistPath, artistPath + "/photo"} {
 		if rec := get(mux, p); rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %d", p, rec.Code)
@@ -440,7 +443,7 @@ func TestArtistPhotoRouteServesTheImageAndMapsErrors(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want int
-	}{{catalog.ErrInvalidID, 400}, {coverart.ErrInvalid, 400}, {coverart.ErrNoCover, 404}, {errors.New("dial tcp 10.0.0.1: secret"), 502}} {
+	}{{catalog.ErrInvalidID, 400}, {coverart.ErrInvalid, 400}, {coverart.ErrNoCover, 404}, {errors.New("dial tcp 10.0.0.1: secret"), 503}} {
 		rec := get(artistRig(&fakeRequests{}, &fakeArtists{err: c.err}, auth.User), artistPath+"/photo")
 		if rec.Code != c.want || strings.Contains(rec.Body.String(), "secret") {
 			t.Errorf("%v: %d %s", c.err, rec.Code, rec.Body)

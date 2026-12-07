@@ -1,9 +1,9 @@
-// Package db opens albumarr's one SQLite database, albumarr.db in the data
+// Package db opens soulseerr's one SQLite database, soulseerr.db in the data
 // directory, and keeps its schema up to date. Settings, users and requests all
 // live in it, so there is one file to back up and one place their consistency
 // is decided.
 //
-// The driver is modernc.org/sqlite, pure Go, because albumarr is cross-compiled
+// The driver is modernc.org/sqlite, pure Go, because soulseerr is cross-compiled
 // with CGO disabled into a distroless static image.
 package db
 
@@ -20,7 +20,7 @@ import (
 )
 
 // File is the database's name inside the data directory.
-const File = "albumarr.db"
+const File = "soulseerr.db"
 
 // DB is the open database.
 type DB struct {
@@ -28,9 +28,9 @@ type DB struct {
 	path string
 }
 
-// Open opens (creating if need be) dataDir/albumarr.db and migrates it to the
-// current schema. The directory is 0700 and the file 0600: it holds the Lidarr
-// API key. A database written by a newer albumarr is refused rather than
+// Open opens (creating if need be) dataDir/soulseerr.db and migrates it to the
+// current schema. The directory is 0700 and the file 0600: it holds the
+// notification credentials. A database written by a newer soulseerr is refused rather than
 // guessed at.
 func Open(dataDir string) (*DB, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
@@ -133,9 +133,9 @@ var migrations = []string{
 	// could never be approved, so it is closed with a reason that says to ask again.
 	`ALTER TABLE requests ADD COLUMN artist_id TEXT NOT NULL DEFAULT '';
 	UPDATE requests
-	   SET state = 'declined', decided_by_sub = 'albumarr', decided_by_name = 'albumarr',
+	   SET state = 'declined', decided_by_sub = 'soulseerr', decided_by_name = 'soulseerr',
 	       decided_at = CAST(strftime('%s', 'now') AS INTEGER),
-	       decline_reason = 'This was requested before albumarr recorded the artist, so it cannot be approved. Please request it again.'
+	       decline_reason = 'This was requested before soulseerr recorded the artist, so it cannot be approved. Please request it again.'
 	 WHERE state = 'pending';`,
 
 	// 3: notifications. One row for the ntfy server (the shared channel, and where
@@ -175,9 +175,83 @@ var migrations = []string{
 	CREATE UNIQUE INDEX user_notifications_topic ON user_notifications (topic COLLATE NOCASE);`,
 
 	// 4: the address Lidarr is opened at in a browser, for the admin's "Open in
-	// Lidarr" link. It is not the address albumarr talks to (that one is usually
+	// Lidarr" link. It is not the address soulseerr talks to (that one is usually
 	// only reachable from the server), so it is its own optional setting.
 	`ALTER TABLE lidarr ADD COLUMN web_url TEXT NOT NULL DEFAULT '';`,
+
+	// 5: playlist requests, handed to SoulSync instead of Lidarr. They share the table
+	// and the flow with albums. album_id holds "playlist:<source>:<key>" for them, so
+	// the one-pending index covers playlists too; source and link are what was
+	// pasted, track_count and image what SoulSync read from it, and target the
+	// mirrored playlist's ID in SoulSync once approved.
+	`ALTER TABLE requests ADD COLUMN kind        TEXT    NOT NULL DEFAULT 'album' CHECK (kind IN ('album', 'playlist'));
+	ALTER TABLE requests ADD COLUMN source      TEXT    NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN link        TEXT    NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN image       TEXT    NOT NULL DEFAULT '';
+	ALTER TABLE requests ADD COLUMN track_count INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE requests ADD COLUMN target      TEXT    NOT NULL DEFAULT '';`,
+
+	// 6: the SoulSync profile a person's playlists are made in. NULL until an admin
+	// links it, or until the first approval links it by matching the person's name
+	// to a profile's. SoulSync cannot be asked by the identity provider's subject.
+	`ALTER TABLE users ADD COLUMN soulsync_profile INTEGER;`,
+
+	// 7: track requests, some tracks of an album put on the requester's SoulSync
+	// wishlist. items holds the chosen tracks as JSON. SQLite cannot change a
+	// CHECK, so the table is rebuilt with 'tracks' allowed and everything copied.
+	`CREATE TABLE requests_new (
+		id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+		album_id           TEXT    NOT NULL,
+		title              TEXT    NOT NULL,
+		artist             TEXT    NOT NULL,
+		requester_sub      TEXT    NOT NULL,
+		requester_name     TEXT    NOT NULL,
+		state              TEXT    NOT NULL CHECK (state IN ('pending', 'approved', 'declined')),
+		decided_by_sub     TEXT    NOT NULL DEFAULT '',
+		decided_by_name    TEXT    NOT NULL DEFAULT '',
+		decided_at         INTEGER NOT NULL DEFAULT 0,
+		auto               INTEGER NOT NULL DEFAULT 0,
+		decline_reason     TEXT    NOT NULL DEFAULT '',
+		lidarr_result      TEXT    NOT NULL DEFAULT '',
+		created_at         INTEGER NOT NULL,
+		artist_id          TEXT    NOT NULL DEFAULT '',
+		available_notified INTEGER NOT NULL DEFAULT 0,
+		kind               TEXT    NOT NULL DEFAULT 'album' CHECK (kind IN ('album', 'playlist', 'tracks')),
+		source             TEXT    NOT NULL DEFAULT '',
+		link               TEXT    NOT NULL DEFAULT '',
+		image              TEXT    NOT NULL DEFAULT '',
+		track_count        INTEGER NOT NULL DEFAULT 0,
+		target             TEXT    NOT NULL DEFAULT '',
+		items              TEXT    NOT NULL DEFAULT '',
+		CHECK (state = 'pending' OR decided_at > 0)
+	);
+	INSERT INTO requests_new (id, album_id, title, artist, requester_sub, requester_name, state, decided_by_sub,
+		decided_by_name, decided_at, auto, decline_reason, lidarr_result, created_at, artist_id, available_notified,
+		kind, source, link, image, track_count, target)
+	SELECT id, album_id, title, artist, requester_sub, requester_name, state, decided_by_sub,
+		decided_by_name, decided_at, auto, decline_reason, lidarr_result, created_at, artist_id, available_notified,
+		kind, source, link, image, track_count, target FROM requests;
+	DROP TABLE requests;
+	ALTER TABLE requests_new RENAME TO requests;
+	CREATE UNIQUE INDEX requests_one_pending ON requests (album_id) WHERE state = 'pending';
+	CREATE INDEX requests_by_state     ON requests (state, created_at);
+	CREATE INDEX requests_by_requester ON requests (requester_sub, created_at);`,
+
+	// 8: everything is requested from SoulSync now, so what was Lidarr's goes: its
+	// settings table (which held its API key), the flag the arrival check kept, and
+	// the approval result's Lidarr-specific name.
+	`DROP TABLE lidarr;
+	ALTER TABLE requests DROP COLUMN available_notified;
+	ALTER TABLE requests RENAME COLUMN lidarr_result TO result;`,
+
+	// 9: the SoulSync connection, set on the settings page (one row). An
+	// environment variable still wins over it.
+	`CREATE TABLE soulsync (
+		id      INTEGER PRIMARY KEY CHECK (id = 1),
+		url     TEXT    NOT NULL DEFAULT '',
+		api_key TEXT    NOT NULL DEFAULT ''
+	);
+	INSERT INTO soulsync (id) VALUES (1);`,
 }
 
 func (d *DB) migrate() error {
@@ -186,7 +260,7 @@ func (d *DB) migrate() error {
 		return fmt.Errorf("reading the schema version: %w", err)
 	}
 	if have > len(migrations) {
-		return fmt.Errorf("%s is from a newer albumarr (schema %d, this one knows %d): refusing to open it", d.path, have, len(migrations))
+		return fmt.Errorf("%s is from a newer soulseerr (schema %d, this one knows %d): refusing to open it", d.path, have, len(migrations))
 	}
 	for i := have; i < len(migrations); i++ {
 		tx, err := d.Begin()

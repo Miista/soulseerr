@@ -13,11 +13,11 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/Miista/albumarr/internal/auth"
-	"github.com/Miista/albumarr/internal/catalog"
-	"github.com/Miista/albumarr/internal/coverart"
-	"github.com/Miista/albumarr/internal/lidarr"
-	"github.com/Miista/albumarr/internal/requests"
+	"github.com/Miista/soulseerr/internal/auth"
+	"github.com/Miista/soulseerr/internal/catalog"
+	"github.com/Miista/soulseerr/internal/coverart"
+	"github.com/Miista/soulseerr/internal/requests"
+	"github.com/Miista/soulseerr/internal/soulsync"
 )
 
 const id1 = "b1392450-e666-3926-a536-22c65f834433"
@@ -31,12 +31,47 @@ type fakeCatalog struct {
 	detailCalls  int
 	lastDetailID string
 	lastOffset   int
+	owned        map[string]catalog.Ownership
+	ownedAsked   []string
+	ownedDown    bool
+}
+
+func TestOwnedPassesTheIDsAndAnswersPerAlbum(t *testing.T) {
+	fc := &fakeCatalog{owned: map[string]catalog.Ownership{id1: {Have: 4, Total: 12}}}
+	rec := get(newMux(fc, &fakeCovers{}), "/api/library/owned?ids="+id1+",%20,"+id1+"x")
+	if rec.Code != 200 || len(fc.ownedAsked) != 2 || fc.ownedAsked[0] != id1 {
+		t.Fatalf("%d asked %v", rec.Code, fc.ownedAsked)
+	}
+	if !strings.Contains(rec.Body.String(), `"`+id1+`":{"have":4,"total":12,"complete":false}`) || !strings.Contains(rec.Body.String(), `"libraryOk":true`) {
+		t.Errorf("%s", rec.Body)
+	}
+	fc.ownedDown = true
+	if rec := get(newMux(fc, &fakeCovers{}), "/api/library/owned?ids="+id1); !strings.Contains(rec.Body.String(), `"libraryOk":false`) {
+		t.Errorf("%s", rec.Body)
+	}
+	many := strings.Repeat(id1+",", catalog.MaxOwned+5)
+	get(newMux(fc, &fakeCovers{}), "/api/library/owned?ids="+many)
+	if len(fc.ownedAsked) != catalog.MaxOwned {
+		t.Errorf("asked %d, want at most %d", len(fc.ownedAsked), catalog.MaxOwned)
+	}
 }
 
 func (f *fakeCatalog) Search(_ context.Context, _ string, offset int) (catalog.SearchResult, error) {
 	f.searchCalls++
 	f.lastOffset = offset
 	return f.res, f.searchErr
+}
+
+func (f *fakeCatalog) Owned(_ context.Context, ids []string) (map[string]catalog.Ownership, bool) {
+	f.searchCalls++ // reaching it counts as reaching the catalog
+	f.ownedAsked = ids
+	out := map[string]catalog.Ownership{}
+	for _, id := range ids {
+		if o, ok := f.owned[id]; ok {
+			out[id] = o
+		}
+	}
+	return out, !f.ownedDown
 }
 
 func (f *fakeCatalog) Detail(_ context.Context, id string) (catalog.Detail, error) {
@@ -60,7 +95,7 @@ func (f *fakeCovers) Front(_ context.Context, id string, size int) ([]byte, stri
 
 func newMux(c Catalog, cv CoverFetcher) *http.ServeMux {
 	mux := http.NewServeMux()
-	New(c, cv, &fakeSettings{}, adminAuth(), &fakeUsers{}, &fakeRequests{}, &fakeIssues{}, zerolog.Nop()).Routes(mux)
+	New(c, cv, adminAuth(), &fakeUsers{}, &fakeRequests{}, &fakeIssues{}, zerolog.Nop()).Routes(mux)
 	return mux
 }
 
@@ -126,8 +161,8 @@ func TestSearchRejectsBadQueries(t *testing.T) {
 func TestSearchHidesUpstreamErrorDetail(t *testing.T) {
 	fc := &fakeCatalog{searchErr: errors.New("dial tcp 192.0.2.10:8686: connection refused")}
 	rec := get(newMux(fc, &fakeCovers{}), "/api/search?q=radiohead")
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want 502", rec.Code)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
 	}
 	if strings.Contains(rec.Body.String(), "192.0.2.10") {
 		t.Errorf("internal address leaked to the client: %s", rec.Body)
@@ -173,7 +208,7 @@ func TestAlbumDetailErrors(t *testing.T) {
 		t.Errorf("invalid id: status = %d, want 400", bad.Code)
 	}
 	down := get(newMux(&fakeCatalog{detailErr: errors.New("dial tcp 192.0.2.10:8686: refused")}, &fakeCovers{}), "/api/album/"+id1)
-	if down.Code != http.StatusBadGateway || strings.Contains(down.Body.String(), "192.0.2.10") {
+	if down.Code != http.StatusServiceUnavailable || strings.Contains(down.Body.String(), "192.0.2.10") {
 		t.Errorf("upstream failure: status = %d body = %q", down.Code, down.Body)
 	}
 }
@@ -213,7 +248,7 @@ func TestCoverRefusals(t *testing.T) {
 		t.Errorf("no cover: status = %d, Cache-Control = %q", none.Code, none.Header().Get("Cache-Control"))
 	}
 	down := get(newMux(&fakeCatalog{}, &fakeCovers{err: errors.New("connection refused")}), "/api/cover/"+id1)
-	if down.Code != http.StatusBadGateway || strings.Contains(down.Body.String(), "refused") {
+	if down.Code != http.StatusServiceUnavailable || strings.Contains(down.Body.String(), "refused") {
 		t.Errorf("upstream failure: status = %d body = %q", down.Code, down.Body)
 	}
 }
@@ -288,12 +323,12 @@ func post(mux http.Handler, target string, headers map[string]string) *httptest.
 	return rec
 }
 
-var sameOrigin = map[string]string{"X-Albumarr": "1"}
+var sameOrigin = map[string]string{"X-Soulseerr": "1"}
 
 // muxWith serves the API over a fake approval flow, as the given person.
 func muxWith(rq *fakeRequests, a Authenticator) *http.ServeMux {
 	mux := http.NewServeMux()
-	New(&fakeCatalog{}, &fakeCovers{}, &fakeSettings{}, a, &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
+	New(&fakeCatalog{}, &fakeCovers{}, a, &fakeUsers{}, rq, &fakeIssues{}, zerolog.Nop()).Routes(mux)
 	return mux
 }
 
@@ -327,12 +362,12 @@ func TestRequestAnswerCarriesTheRecordWhenThereIsOne(t *testing.T) {
 func TestRequestIsRefusedWithoutProofItCameFromThisPage(t *testing.T) {
 	for name, headers := range map[string]map[string]string{
 		"no header":                 nil,
-		"a wrong header value":      {"X-Albumarr": "0"},
-		"an empty header value":     {"X-Albumarr": ""},
+		"a wrong header value":      {"X-Soulseerr": "0"},
+		"an empty header value":     {"X-Soulseerr": ""},
 		"a form-style cross-site":   {"Content-Type": "application/x-www-form-urlencoded"},
-		"the header but cross-site": {"X-Albumarr": "1", "Sec-Fetch-Site": "cross-site"},
-		"the header but same-site":  {"X-Albumarr": "1", "Sec-Fetch-Site": "same-site"},
-		"the header, an odd site":   {"X-Albumarr": "1", "Sec-Fetch-Site": "whatever"},
+		"the header but cross-site": {"X-Soulseerr": "1", "Sec-Fetch-Site": "cross-site"},
+		"the header but same-site":  {"X-Soulseerr": "1", "Sec-Fetch-Site": "same-site"},
+		"the header, an odd site":   {"X-Soulseerr": "1", "Sec-Fetch-Site": "whatever"},
 	} {
 		rq := &fakeRequests{out: requests.Outcome{Result: "added"}}
 		rec := postBody(muxWith(rq, adminAuth()), "/api/album/"+id1+"/request", requestBody, headers)
@@ -343,7 +378,7 @@ func TestRequestIsRefusedWithoutProofItCameFromThisPage(t *testing.T) {
 	// ...and what a real same-origin fetch looks like is accepted.
 	for _, site := range []string{"same-origin", "none", ""} {
 		rq := &fakeRequests{out: requests.Outcome{Result: "added"}}
-		rec := postBody(muxWith(rq, adminAuth()), "/api/album/"+id1+"/request", requestBody, map[string]string{"X-Albumarr": "1", "Sec-Fetch-Site": site})
+		rec := postBody(muxWith(rq, adminAuth()), "/api/album/"+id1+"/request", requestBody, map[string]string{"X-Soulseerr": "1", "Sec-Fetch-Site": site})
 		if rec.Code != http.StatusCreated {
 			t.Errorf("Sec-Fetch-Site=%q: status = %d, want 201", site, rec.Code)
 		}
@@ -351,7 +386,6 @@ func TestRequestIsRefusedWithoutProofItCameFromThisPage(t *testing.T) {
 }
 
 func TestRequestErrorMapping(t *testing.T) {
-	rejected := &lidarr.RejectedError{Messages: []string{"Root folder '/secret/place' does not exist"}}
 	cases := []struct {
 		name string
 		err  error
@@ -362,17 +396,16 @@ func TestRequestErrorMapping(t *testing.T) {
 		{"not allowed", requests.ErrForbidden, http.StatusForbidden},
 		{"not in metadata", catalog.ErrNotInMetadata, http.StatusUnprocessableEntity},
 		{"unavailable", fmt.Errorf("%w: dial tcp 192.0.2.10:8686: refused", catalog.ErrUnavailable), http.StatusServiceUnavailable},
-		{"rejected by Lidarr", rejected, http.StatusBadGateway},
-		{"Lidarr lacks the None profile", fmt.Errorf("%w: Lidarr has no metadata profile named %q", lidarr.ErrBadSettings, "None"), http.StatusBadGateway},
-		{"something else", errors.New("lidarr /api/v1/album returned 401 Unauthorized"), http.StatusBadGateway},
-		{"a database error", errors.New("database is locked: /app/data/albumarr.db"), http.StatusBadGateway},
+		{"SoulSync unavailable", fmt.Errorf("%w: dial tcp 192.0.2.10:8008: refused", soulsync.ErrUnavailable), http.StatusServiceUnavailable},
+		{"something else", errors.New("soulsync /api/v1/wishlist returned 401 Unauthorized"), http.StatusServiceUnavailable},
+		{"a database error", errors.New("database is locked: /app/data/soulseerr.db"), http.StatusServiceUnavailable},
 	}
 	for _, c := range cases {
 		rec := postBody(muxWith(&fakeRequests{err: c.err}, adminAuth()), "/api/album/"+id1+"/request", requestBody, sameOrigin)
 		if rec.Code != c.want {
 			t.Errorf("%s: status = %d, want %d", c.name, rec.Code, c.want)
 		}
-		for _, leaked := range []string{"/secret/place", "192.0.2.10", "401 Unauthorized", "dial tcp", "albumarr.db"} {
+		for _, leaked := range []string{"/secret/place", "192.0.2.10", "401 Unauthorized", "dial tcp", "soulseerr.db"} {
 			if strings.Contains(rec.Body.String(), leaked) {
 				t.Errorf("%s: %q leaked to the client: %s", c.name, leaked, rec.Body)
 			}
@@ -385,7 +418,7 @@ func TestRequestOnlyAcceptsPost(t *testing.T) {
 	mux := muxWith(rq, adminAuth())
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPatch} {
 		req := httptest.NewRequest(method, "/api/album/"+id1+"/request", nil)
-		req.Header.Set("X-Albumarr", "1")
+		req.Header.Set("X-Soulseerr", "1")
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {

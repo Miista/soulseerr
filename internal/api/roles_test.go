@@ -10,12 +10,14 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/Miista/albumarr/internal/auth"
-	"github.com/Miista/albumarr/internal/catalog"
-	"github.com/Miista/albumarr/internal/issues"
-	"github.com/Miista/albumarr/internal/notify"
-	"github.com/Miista/albumarr/internal/requests"
-	"github.com/Miista/albumarr/internal/users"
+	"github.com/Miista/soulseerr/internal/auth"
+	"github.com/Miista/soulseerr/internal/catalog"
+	"github.com/Miista/soulseerr/internal/issues"
+	"github.com/Miista/soulseerr/internal/notify"
+	"github.com/Miista/soulseerr/internal/requests"
+	"github.com/Miista/soulseerr/internal/settings"
+	"github.com/Miista/soulseerr/internal/soulsync"
+	"github.com/Miista/soulseerr/internal/users"
 )
 
 type fakeAuth struct {
@@ -41,6 +43,27 @@ type fakeUsers struct {
 }
 
 func (f *fakeUsers) List() ([]users.User, error) { f.reads++; return f.list, f.listErr }
+func (f *fakeUsers) SetSoulSyncProfile(sub string, id *int64) error {
+	f.calls++
+	if f.err != nil {
+		return f.err
+	}
+	for i := range f.list {
+		if f.list[i].Sub == sub {
+			f.list[i].SoulSyncProfile = id
+			return nil
+		}
+	}
+	return users.ErrNotFound
+}
+func (f *fakeUsers) SoulSyncProfile(sub string) (int64, bool) {
+	for _, u := range f.list {
+		if u.Sub == sub && u.SoulSyncProfile != nil {
+			return *u.SoulSyncProfile, true
+		}
+	}
+	return 0, false
+}
 func (f *fakeUsers) SetApprover(sub string, a bool) error {
 	f.calls++
 	if f.err != nil {
@@ -205,6 +228,7 @@ var routes = []struct {
 }{
 	{"GET", "/api/search?q=radiohead", "", auth.User},
 	{"GET", "/api/album/" + id1, "", auth.User},
+	{"GET", "/api/library/owned?ids=" + id1, "", auth.User},
 	{"GET", "/api/cover/" + id1, "", auth.User},
 	{"POST", "/api/album/" + id1 + "/request", requestBody, auth.User},
 	{"GET", "/api/requests", "", auth.User},
@@ -214,9 +238,6 @@ var routes = []struct {
 	{"POST", "/api/requests/1/approve", "", auth.Approver},
 	{"POST", "/api/requests/1/decline", `{"reason":"no"}`, auth.Approver},
 	{"DELETE", "/api/requests/1", "", auth.User},
-	{"GET", "/api/settings", "", auth.Admin},
-	{"POST", "/api/settings", `{"lidarr":{"url":"http://x:1"}}`, auth.Admin},
-	{"POST", "/api/settings/test", `{"url":"http://x:1","api_key":"k"}`, auth.Admin},
 	{"GET", "/api/notifications", "", auth.Admin},
 	{"POST", "/api/notifications", `{"ntfy":{"topic":"approvers"}}`, auth.Admin},
 	{"POST", "/api/notifications/test", `{"url":"https://n.example","topic":"t"}`, auth.Admin},
@@ -227,39 +248,63 @@ var routes = []struct {
 	{"GET", "/api/issues?fresh=1", "", auth.Admin},
 	{"GET", "/api/users", "", auth.Admin},
 	{"POST", "/api/users/approver", `{"sub":"sub-user","approver":true}`, auth.Admin},
+	{"POST", "/api/users/soulsync-profile", `{"sub":"sub-user","profile":2}`, auth.Admin},
+	{"GET", "/api/soulsync", "", auth.Admin},
+	{"POST", "/api/soulsync", `{"url":"http://soulsync:8008","api_key":"k"}`, auth.Admin},
+	{"POST", "/api/soulsync/test", `{"url":"http://soulsync:8008","api_key":"k"}`, auth.Admin},
+	{"GET", "/api/soulsync/profiles", "", auth.Admin},
 }
 
 type rig struct {
 	mux      *http.ServeMux
 	cat      *fakeCatalog
 	covers   *fakeCovers
-	settings *fakeSettings
 	users    *fakeUsers
 	requests *fakeRequests
 	issues   *fakeIssues
 	notifyA  *fakeNotifyAdmin
 	notifyU  *fakeNotifyUser
 	artists  *fakeArtists
+	soul     *fakeSoulConf
+}
+
+// fakeSoulConf stands in for the SoulSync settings.
+type fakeSoulConf struct {
+	reads   int
+	patches []soulsync.Patch
+	tests   []string
+	err     error
+}
+
+func (f *fakeSoulConf) View() soulsync.View { f.reads++; return soulsync.View{Configured: true} }
+func (f *fakeSoulConf) Patch(_ context.Context, p soulsync.Patch) (soulsync.View, error) {
+	f.patches = append(f.patches, p)
+	return soulsync.View{Configured: true}, f.err
+}
+func (f *fakeSoulConf) Test(_ context.Context, url, key string) (soulsync.TestResult, error) {
+	f.tests = append(f.tests, url+"|"+key)
+	return soulsync.TestResult{OK: true, Message: "Connected"}, f.err
 }
 
 func newRig(a Authenticator) *rig {
-	r := &rig{cat: &fakeCatalog{}, covers: &fakeCovers{data: []byte("img"), ct: "image/png"}, settings: &fakeSettings{}, users: &fakeUsers{},
+	r := &rig{cat: &fakeCatalog{}, covers: &fakeCovers{data: []byte("img"), ct: "image/png"}, users: &fakeUsers{},
 		requests: &fakeRequests{out: requests.Outcome{Result: "added"}}, issues: &fakeIssues{},
-		notifyA: &fakeNotifyAdmin{}, notifyU: &fakeNotifyUser{}, artists: &fakeArtists{}}
+		notifyA: &fakeNotifyAdmin{}, notifyU: &fakeNotifyUser{}, artists: &fakeArtists{}, soul: &fakeSoulConf{}}
 	r.mux = http.NewServeMux()
-	New(r.cat, r.covers, r.settings, a, r.users, r.requests, r.issues, zerolog.Nop()).Notifications(r.notifyA, r.notifyU).Artists(r.artists).Routes(r.mux)
+	New(r.cat, r.covers, a, r.users, r.requests, r.issues, zerolog.Nop()).Notifications(r.notifyA, r.notifyU).Artists(r.artists).SoulSync(r.soul).Routes(r.mux)
 	return r
 }
 
 // touched reports whether anything behind the handlers was reached.
 func (r *rig) touched() bool {
 	return r.cat.searchCalls+r.cat.detailCalls != 0 || r.requests.calls+r.requests.listCalls != 0 || r.artists.calls != 0 || r.covers.lastID != "" ||
-		len(r.settings.patches)+len(r.settings.testCalls)+r.settings.reads != 0 || r.users.calls+r.users.reads != 0 || r.issues.issueCalls+r.issues.freshCalls != 0 || len(r.notifyA.patches)+len(r.notifyA.tests)+r.notifyA.reads != 0 || len(r.notifyU.views)+len(r.notifyU.saves)+len(r.notifyU.tests) != 0
+		r.soul.reads+len(r.soul.patches)+len(r.soul.tests) != 0 ||
+		r.users.calls+r.users.reads != 0 || r.issues.issueCalls+r.issues.freshCalls != 0 || len(r.notifyA.patches)+len(r.notifyA.tests)+r.notifyA.reads != 0 || len(r.notifyU.views)+len(r.notifyU.saves)+len(r.notifyU.tests) != 0
 }
 
 func call(r *rig, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("X-Albumarr", "1") // the CSRF guard is not what is under test here
+	req.Header.Set("X-Soulseerr", "1") // the CSRF guard is not what is under test here
 	rec := httptest.NewRecorder()
 	r.mux.ServeHTTP(rec, req)
 	return rec
@@ -328,15 +373,13 @@ func TestHealthzNeedsNoOneToBeSignedIn(t *testing.T) {
 
 func TestMeTellsEveryoneWhoTheyAreAndLeaksNothingToAnOutsider(t *testing.T) {
 	rg := newRig(as(auth.Approver))
-	rg.settings.view.Configured, rg.settings.view.RequestsEnabled = true, true
 	rec := call(rg, "GET", "/api/me", "")
-	for _, want := range []string{`"role":"approver"`, `"sub":"sub-approver"`, `"requests_enabled":true`, `"lidarr_configured":true`} {
+	for _, want := range []string{`"role":"approver"`, `"sub":"sub-approver"`, `"requests_enabled":false`, `"playlists_enabled":false`} {
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("%d %s lacks %s", rec.Code, rec.Body, want)
 		}
 	}
 	rg = newRig(as(auth.None))
-	rg.settings.view.Configured = true
 	rec = call(rg, "GET", "/api/me", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"role":"none"`) {
 		t.Errorf("someone turned away still needs to be told so: %d %s", rec.Code, rec.Body)
@@ -349,14 +392,33 @@ func TestMeTellsEveryoneWhoTheyAreAndLeaksNothingToAnOutsider(t *testing.T) {
 	}
 }
 
-func TestSettingsViewIsNeverSentToANonAdmin(t *testing.T) {
-	for _, role := range []auth.Role{auth.User, auth.Approver} {
-		rg := newRig(as(role))
-		rg.settings.view.Values.URL = "http://lidarr.internal:8686"
-		rec := call(rg, "GET", "/api/settings", "")
-		if rec.Code != 403 || strings.Contains(rec.Body.String(), "lidarr.internal") {
-			t.Errorf("%v: %d %s", role, rec.Code, rec.Body)
-		}
+func TestSoulSyncSettingsRoutes(t *testing.T) {
+	rg := newRig(adminAuth())
+	rec := call(rg, "POST", "/api/soulsync", `{"url":"http://soulsync:8008","api_key":"sk"}`)
+	if rec.Code != 200 || len(rg.soul.patches) != 1 || *rg.soul.patches[0].URL != "http://soulsync:8008" || *rg.soul.patches[0].APIKey != "sk" {
+		t.Fatalf("%d %+v", rec.Code, rg.soul.patches)
+	}
+	// Leaving the key out keeps the saved one: it arrives as nil, not "".
+	call(rg, "POST", "/api/soulsync", `{"url":"http://soulsync:8008"}`)
+	if rg.soul.patches[1].APIKey != nil {
+		t.Errorf("a missing key must reach the settings as nil")
+	}
+	rg.soul.err = &settings.ValidationError{Message: "Type the API key again"}
+	if rec := call(rg, "POST", "/api/soulsync", `{"url":"http://elsewhere:1"}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "Type the API key again") {
+		t.Errorf("a validation message is shown: %d %s", rec.Code, rec.Body)
+	}
+	rg.soul.err = settings.ErrReadOnly
+	if rec := call(rg, "POST", "/api/soulsync", `{}`); rec.Code != 403 {
+		t.Errorf("read-only: %d", rec.Code)
+	}
+	if rec := call(rg, "POST", "/api/soulsync", `{"url":"x","role":"admin"}`); rec.Code != 400 {
+		t.Errorf("an unknown field: %d", rec.Code)
+	}
+	req := httptest.NewRequest("POST", "/api/soulsync", strings.NewReader(`{"url":"http://evil"}`))
+	plain := httptest.NewRecorder()
+	rg.mux.ServeHTTP(plain, req)
+	if plain.Code != 403 {
+		t.Errorf("without the write header: %d", plain.Code)
 	}
 }
 
@@ -401,9 +463,9 @@ func TestApproverEndpointAnswersWithTheUpdatedList(t *testing.T) {
 
 func TestAFailedUsersReadIsA500NotAnEmptyList(t *testing.T) {
 	rg := newRig(adminAuth())
-	rg.users.listErr = errors.New("database is locked: /app/data/albumarr.db")
+	rg.users.listErr = errors.New("database is locked: /app/data/soulseerr.db")
 	rec := call(rg, "GET", "/api/users", "")
-	if rec.Code != 500 || strings.Contains(rec.Body.String(), "albumarr.db") {
+	if rec.Code != 500 || strings.Contains(rec.Body.String(), "soulseerr.db") {
 		t.Errorf("%d %s: an outage must not read as 'nobody has signed in', nor leak a path", rec.Code, rec.Body)
 	}
 }
@@ -453,17 +515,51 @@ func TestIssuesAreNeverShownToANonAdmin(t *testing.T) {
 	}
 }
 
-func TestOnlyAnAdminIsToldWhereLidarrIsOpened(t *testing.T) {
-	for role, want := range map[auth.Role]bool{auth.User: false, auth.Approver: false, auth.Admin: true} {
-		rg := newRig(as(role))
-		rg.settings.view.Values.WebURL = "https://lidarr.example.com"
-		body := call(rg, "GET", "/api/me", "").Body.String()
-		if got := strings.Contains(body, "lidarr_web_url") && strings.Contains(body, "https://lidarr.example.com"); got != want {
-			t.Errorf("%v: %s", role, body)
+func TestAllWished(t *testing.T) {
+	yes, no := true, false
+	tr := func(has *bool, wished bool) catalog.Track { return catalog.Track{HasFile: has, Wished: wished} }
+	for _, tc := range []struct {
+		name   string
+		d      catalog.Detail
+		expect bool
+	}{
+		{"every missing track wished", catalog.Detail{LibraryOK: true, Tracks: catalog.TrackList{Tracks: []catalog.Track{tr(&yes, false), tr(&no, true)}}}, true},
+		{"one missing track not wished", catalog.Detail{LibraryOK: true, Tracks: catalog.TrackList{Tracks: []catalog.Track{tr(&no, true), tr(&no, false)}}}, false},
+		{"nothing missing, nothing wished", catalog.Detail{LibraryOK: true, Tracks: catalog.TrackList{Tracks: []catalog.Track{tr(&yes, false)}}}, false},
+		{"library not asked", catalog.Detail{Tracks: catalog.TrackList{Tracks: []catalog.Track{tr(nil, true)}}}, false},
+	} {
+		if got := allWished(tc.d); got != tc.expect {
+			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
-	rg := newRig(adminAuth())
-	if body := call(rg, "GET", "/api/me", "").Body.String(); strings.Contains(body, "lidarr_web_url") {
-		t.Errorf("no address set, so none is sent: %s", body)
+}
+
+func TestTracksInMyWaitingRequestsAreMarkedRequested(t *testing.T) {
+	no := false
+	wish := func(album string, recs ...string) *soulsync.Wish {
+		w := &soulsync.Wish{AlbumID: album}
+		for _, r := range recs {
+			w.Tracks = append(w.Tracks, soulsync.WishTrack{Recording: r})
+		}
+		return w
+	}
+	f := &fakeRequests{list: []requests.Record{
+		{Kind: requests.KindTracks, State: requests.Pending, Wish: wish("rg1", "karma")},
+		{Kind: requests.KindTracks, State: requests.Approved, Wish: wish("rg1", "old")},      // decided: SoulSync answers for it
+		{Kind: requests.KindTracks, State: requests.Pending, Wish: wish("rg2", "elsewhere")}, // another album
+	}}
+	s := &Server{requests: f}
+	d := catalog.Detail{LibraryOK: true, Album: catalog.Album{ID: "rg1"}, Tracks: catalog.TrackList{Tracks: []catalog.Track{
+		{Recording: "karma", HasFile: &no}, {Recording: "old", HasFile: &no}, {Recording: "elsewhere", HasFile: &no},
+	}}}
+	s.markRequested(httptest.NewRequest("GET", "/api/album/rg1", nil), &d)
+	if h := d.Tracks.Tracks; !h[0].Requested || h[1].Requested || h[2].Requested {
+		t.Errorf("requested marks wrong: %+v", h)
+	}
+	if f.listScope != requests.ScopeMine {
+		t.Errorf("only the viewer's own requests count, asked %q", f.listScope)
+	}
+	if allWished(d) {
+		t.Error("two missing tracks are neither wished nor requested")
 	}
 }
