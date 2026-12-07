@@ -533,3 +533,33 @@ func TestAllWished(t *testing.T) {
 		}
 	}
 }
+
+func TestTracksInMyWaitingRequestsAreMarkedRequested(t *testing.T) {
+	no := false
+	wish := func(album string, recs ...string) *soulsync.Wish {
+		w := &soulsync.Wish{AlbumID: album}
+		for _, r := range recs {
+			w.Tracks = append(w.Tracks, soulsync.WishTrack{Recording: r})
+		}
+		return w
+	}
+	f := &fakeRequests{list: []requests.Record{
+		{Kind: requests.KindTracks, State: requests.Pending, Wish: wish("rg1", "karma")},
+		{Kind: requests.KindTracks, State: requests.Approved, Wish: wish("rg1", "old")},      // decided: SoulSync answers for it
+		{Kind: requests.KindTracks, State: requests.Pending, Wish: wish("rg2", "elsewhere")}, // another album
+	}}
+	s := &Server{requests: f}
+	d := catalog.Detail{LibraryOK: true, Album: catalog.Album{ID: "rg1"}, Tracks: catalog.TrackList{Tracks: []catalog.Track{
+		{Recording: "karma", HasFile: &no}, {Recording: "old", HasFile: &no}, {Recording: "elsewhere", HasFile: &no},
+	}}}
+	s.markRequested(httptest.NewRequest("GET", "/api/album/rg1", nil), &d)
+	if h := d.Tracks.Tracks; !h[0].Requested || h[1].Requested || h[2].Requested {
+		t.Errorf("requested marks wrong: %+v", h)
+	}
+	if f.listScope != requests.ScopeMine {
+		t.Errorf("only the viewer's own requests count, asked %q", f.listScope)
+	}
+	if allWished(d) {
+		t.Error("two missing tracks are neither wished nor requested")
+	}
+}

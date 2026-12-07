@@ -712,9 +712,9 @@
           <ol class="tracklist">
             <li v-for="t in g.tracks" :class="{ missing: t.hasFile === false, pickable: sheetPickable(t), picked: sheetPickable(t) && !!picked[t.recording] }" @click="sheetPickable(t) && togglePick(t)">
               <span class="num">{{ t.number }}</span>
-              <span class="name">{{ t.title }}<span class="track-artist" v-if="t.artist"> · {{ t.artist }}</span><span class="tag wished" v-if="t.wished">On your wishlist</span></span>
+              <span class="name">{{ t.title }}<span class="track-artist" v-if="t.artist"> · {{ t.artist }}</span><span class="tag wished" v-if="t.wished">On your wishlist</span><span class="tag wished" v-else-if="t.requested">Requested</span></span>
               <span class="have" v-if="t.hasFile === true" title="In library" aria-label="In library">&#10003;</span>
-              <span class="have off" v-else-if="t.wished" title="On your wishlist" aria-label="On your wishlist">&#8230;</span>
+              <span class="have off" v-else-if="t.wished || t.requested" :title="t.wished ? 'On your wishlist' : 'Requested, waiting for approval'" :aria-label="t.wished ? 'On your wishlist' : 'Requested'">&#8230;</span>
               <input type="checkbox" class="have-pick" v-else-if="sheetPickable(t)" :checked="!!picked[t.recording]" @click.stop @change="togglePick(t)" :aria-label="'Pick ' + t.title">
               <span class="have off" v-else-if="t.hasFile === false" title="Not in library" aria-label="Not in library">&ndash;</span>
               <span class="dur">{{ fmtDuration(t.durationMs) }}</span>
@@ -749,6 +749,7 @@
                     <span class="name">{{ t.title }}<span class="track-artist" v-if="t.artist"> · {{ t.artist }}</span></span>
                     <span class="tag" v-if="t.hasFile === true">In library</span>
                     <span class="tag wished" v-else-if="t.wished">On your wishlist</span>
+                    <span class="tag wished" v-else-if="t.requested">Requested</span>
                   </label>
                 </li>
               </ul>

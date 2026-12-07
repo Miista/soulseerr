@@ -191,6 +191,9 @@ type Track struct {
 	// Wished: on the viewer's own SoulSync wishlist already (not in the library
 	// yet), so asking again would change nothing.
 	Wished bool `json:"wished,omitempty"`
+	// Requested: in one of the viewer's own requests that waits for an approver,
+	// so nothing has reached SoulSync yet.
+	Requested bool `json:"requested,omitempty"`
 	// Recording is the MusicBrainz recording ID: what a track request names.
 	// Empty when the source did not say, and then the track cannot be picked.
 	Recording string `json:"recording,omitempty"`

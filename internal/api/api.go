@@ -514,6 +514,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This album could not be loaded right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
+	s.markRequested(r, &d)
 	out := albumDetail{Detail: d}
 	if s.lists != nil && s.lists.TracksEnabled() && d.MetadataOK {
 		for _, t := range d.Tracks.Tracks {
@@ -553,8 +554,35 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
+// markRequested marks the tracks of the album that are in the viewer's own track
+// requests still waiting for an approver: they are not on any wishlist yet, but
+// asking again would only make another request for an approver to turn down.
+func (s *Server) markRequested(r *http.Request, d *catalog.Detail) {
+	if s.requests == nil || len(d.Tracks.Tracks) == 0 {
+		return
+	}
+	mine, err := s.requests.List(who(r), requests.ScopeMine)
+	if err != nil {
+		return
+	}
+	asked := map[string]bool{}
+	for _, rec := range mine {
+		if rec.State != requests.Pending || rec.Kind != requests.KindTracks || rec.Wish == nil || rec.ReleaseGroup() != d.ID {
+			continue
+		}
+		for _, t := range rec.Wish.Tracks {
+			asked[t.Recording] = true
+		}
+	}
+	for i, t := range d.Tracks.Tracks {
+		if t.Recording != "" && asked[t.Recording] && (t.HasFile == nil || !*t.HasFile) {
+			d.Tracks.Tracks[i].Requested = true
+		}
+	}
+}
+
 // allWished: the library was asked, and every track it lacks is on the viewer's
-// wishlist already.
+// wishlist already or in one of their requests that waits.
 func allWished(d catalog.Detail) bool {
 	if !d.LibraryOK {
 		return false
@@ -564,7 +592,7 @@ func allWished(d catalog.Detail) bool {
 		if t.HasFile != nil && *t.HasFile {
 			continue
 		}
-		if !t.Wished {
+		if !t.Wished && !t.Requested {
 			return false
 		}
 		wished = true
