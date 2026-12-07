@@ -27,10 +27,12 @@ type fake struct {
 	wishedFor  []string         // and the X-Profile-Id it came with
 	processed  int
 	processFor string
-	processIDs []any // the track_ids a run was started for
-	processPID any   // and the profile_id in its body
-	refuseRun  bool  // answer a start with 400, as when none of the ids is on the wishlist
-	refuseWish bool  // answer an add with 409, nothing written
+	processIDs []any               // the track_ids a run was started for
+	keys       map[string][]string // profile -> the keys its wishes are filed under
+	started    int                 // wishes the last run matched by key
+	processPID any                 // and the profile_id in its body
+	refuseRun  bool                // answer a start with 400, as when none of the ids is on the wishlist
+	refuseWish bool                // answer an add with 409, nothing written
 
 	owned      map[string]bool // "name|artist" in the library
 	onWishlist map[string]bool // "profile|name|artist" on that profile's wishlist
@@ -131,12 +133,32 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.wished = append(f.wished, in)
 		f.wishedFor = append(f.wishedFor, r.Header.Get("X-Profile-Id"))
+		// SoulSync files a wish as <track id>::<album id> when the album has one.
+		td, _ := in["track_data"].(map[string]any)
+		key := fmt.Sprint(td["id"])
+		if al, ok := td["album"].(map[string]any); ok && al["id"] != nil && al["id"] != "" {
+			key += "::" + fmt.Sprint(al["id"])
+		}
+		if f.keys == nil {
+			f.keys = map[string][]string{}
+		}
+		who := r.Header.Get("X-Profile-Id")
+		f.keys[who] = append(f.keys[who], key)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"success": true, "data": {"created": true}, "error": null}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/wishlist/process":
 		f.processed++
 		f.processFor = r.Header.Get("X-Profile-Id")
 		f.processIDs, f.processPID = in["track_ids"].([]any), in["profile_id"]
+		// The manual batch matches track_ids against the filed keys exactly.
+		f.started = 0
+		for _, id := range f.processIDs {
+			for _, k := range f.keys[fmt.Sprint(in["profile_id"])] {
+				if k == id {
+					f.started++
+				}
+			}
+		}
 		if f.refuseRun {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"success": false, "data": null, "error": {"code": "WISHLIST_ERROR", "message": "No matching tracks."}}`))
@@ -468,10 +490,13 @@ func TestAddWishPutsEachTrackOnTheProfilesWishlistAsACompilationTrack(t *testing
 	if f.processed != 1 || f.processFor != "2" {
 		t.Errorf("a wishlist run should start at once for profile 2: %d, %q", f.processed, f.processFor)
 	}
-	// Just these tracks, for the asker (#2429), not the whole wishlist.
-	if fmt.Sprint(f.processIDs) != "[aaaaaaaa-0000-4000-8000-000000000019 "+fmt.Sprint(f.wished[1]["track_data"].(map[string]any)["id"])+"]" ||
-		f.processPID != float64(2) {
-		t.Errorf("run started for %v, profile %v", f.processIDs, f.processPID)
+	// Just these tracks, for the asker (#2429), by the keys SoulSync filed them
+	// under, so the run finds both.
+	if f.processPID != float64(2) || len(f.processIDs) != 2 || f.started != 2 {
+		t.Errorf("run started for %v, profile %v, matching %d wishes", f.processIDs, f.processPID, f.started)
+	}
+	if !strings.HasPrefix(fmt.Sprint(f.processIDs[0]), "aaaaaaaa-0000-4000-8000-000000000019::") {
+		t.Errorf("first key %v should be <recording>::<release>", f.processIDs[0])
 	}
 }
 

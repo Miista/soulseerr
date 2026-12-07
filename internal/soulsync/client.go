@@ -440,6 +440,16 @@ func (w Wish) trackData(t WishTrack) map[string]any {
 	return d
 }
 
+// wishKey is the key SoulSync files a wish under: the track's ID, then "::" and
+// the album's ID when the track data names one, as ours does with the release
+// (core/wishlist: <track>::<album>). Starting tracks by ID matches it exactly.
+func (w Wish) wishKey(t WishTrack) string {
+	if w.ReleaseID != "" {
+		return t.Recording + "::" + w.ReleaseID
+	}
+	return t.Recording
+}
+
 // AddWish puts the tracks on the profile's wishlist and starts downloading just
 // those tracks for that profile at once, grouped by album, rather than waiting for
 // SoulSync's own timer (SoulSync 3.7.2, #2429; SoulSync checks the library first).
@@ -476,7 +486,7 @@ func (c *Client) AddWish(ctx context.Context, profile int64, w Wish) error {
 	}
 	ids := make([]string, 0, len(w.Tracks))
 	for _, t := range w.Tracks {
-		ids = append(ids, t.Recording)
+		ids = append(ids, w.wishKey(t))
 	}
 	err := c.callAs(ctx, http.MethodPost, "/api/v1/wishlist/process", profile,
 		map[string]any{"track_ids": ids, "profile_id": profile}, nil)
