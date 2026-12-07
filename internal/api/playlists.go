@@ -136,7 +136,7 @@ func (s *Server) playlistFailed(w http.ResponseWriter, r *http.Request, err erro
 		http.Error(w, rejected.Message, http.StatusUnprocessableEntity)
 	case errors.Is(err, soulsync.ErrReadOnlyKey):
 		s.log.Error().Msg(what + ": SoulSync's API key is read-only, playlist requests are off")
-		http.Error(w, "Playlist requests are not fully set up, so nothing was sent. An admin can see what under Issues.", http.StatusBadGateway)
+		http.Error(w, "Playlist requests are not fully set up, so nothing was sent. An admin can see what under Issues.", http.StatusServiceUnavailable)
 	case errors.Is(err, soulsync.ErrNotConfigured):
 		http.Error(w, "Playlist requests are not enabled", http.StatusForbidden)
 	case errors.Is(err, soulsync.ErrUnavailable), errors.Is(err, soulsync.ErrBusy):

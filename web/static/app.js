@@ -16,11 +16,25 @@ const LINK = /^(?:https?:\/\/|www\.|itunes:|applemusic:)|(?:^|[./])(?:spotify\.c
 
 // api is fetch, except that a 401 (the sign-in ended) reloads the page, which the
 // login gate sends through sign-in and back again.
+// api is fetch for soulseerr's own routes. A failure always reads as a short sentence:
+// soulseerr's own words when it gave some, never a page that came back instead (the
+// tunnel's error page, a proxy's), and a plain line when the server was not reached.
+const OFFLINE = 'Could not reach soulseerr. Check your connection and try again.';
 function api(url, opts) {
-  return fetch(url, opts).then((res) => {
+  return fetch(url, opts).then(async (res) => {
     if (res.status === 401) location.reload();
+    if (res.ok) return res;
+    const type = res.headers.get('Content-Type') || '';
+    let text = '';
+    try { text = (await res.clone().text()).trim(); } catch { /* no body */ }
+    if (!type.startsWith('text/plain') || text.startsWith('<') || text.length > 300) {
+      text = res.status >= 500
+        ? 'soulseerr is busy right now. Try again in a moment.'
+        : 'Something went wrong. Try again.';
+      return new Response(text, { status: res.status, statusText: '', headers: { 'Content-Type': 'text/plain' } });
+    }
     return res;
-  });
+  }, () => { throw new Error(OFFLINE); });
 }
 
 // The pages other than search have their own hash; search keeps the query string.
@@ -737,6 +751,22 @@ function App() {
     },
 
     // --- an artist's page ---
+
+    // trouble is what a failed page load shows: a title, and a line that says
+    // what happened in plain words and what to do.
+    trouble(message, title) {
+      const busy = /busy|unavailable|could not be loaded/i.test(message || '');
+      return {
+        title,
+        sub: message === OFFLINE ? message
+          : busy ? 'The music catalogue it uses is busy right now. Try again in a moment.'
+          : message || 'Something went wrong. Try again.',
+      };
+    },
+
+    reloadArtist() {
+      if (this.artist) this.showArtist(this.artist.id, this.artist.name, this.artist.disambiguation);
+    },
 
     openArtist(hit) {
       history.pushState({ artist: hit.id }, '', location.pathname + location.search + '#artist=' + hit.id);

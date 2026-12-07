@@ -180,7 +180,12 @@
     </div>
 
     <div class="contents" v-if="artist">
-      <p class="error-text" v-if="artistError" role="alert">{{ artistError }}</p>
+      <div class="empty trouble" v-if="artistError" role="alert">
+        <div class="icon"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4 4 0 0 1-.5 9.5"></path><path d="M12 12v3.5"></path><path d="M12 18.5h.01"></path></svg></div>
+        <span class="title">{{ trouble(artistError, 'This artist couldn’t be loaded').title }}</span>
+        <span class="sub">{{ trouble(artistError, 'This artist couldn’t be loaded').sub }}</span>
+        <button type="button" class="btn" @click="reloadArtist()">Try again</button>
+      </div>
       <div class="tabs group-tabs" role="tablist" v-if="artistGroups().length > 1">
         <button type="button" role="tab" v-for="g in artistGroups()" :key="g.id" :aria-selected="artistGroup === g.id" :class="{ active: artistGroup === g.id }" @click="artistGroup = g.id; if (artist.libraryOk) loadOwned(gridAlbums())">{{ g.label }}<span class="count">{{ g.n }}</span></button>
       </div>
@@ -191,8 +196,10 @@
       </div>
     </div>
     <div class="contents" v-else>
-      <div class="search-error" v-if="error">
-        <p class="error-text" role="alert">{{ error }}</p>
+      <div class="empty trouble" v-if="error" role="alert">
+        <div class="icon"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4 4 0 0 1-.5 9.5"></path><path d="M12 12v3.5"></path><path d="M12 18.5h.01"></path></svg></div>
+        <span class="title">{{ trouble(error, 'Search isn’t working right now').title }}</span>
+        <span class="sub">{{ trouble(error, 'Search isn’t working right now').sub }}</span>
         <button type="button" class="btn" @click="search">Try again</button>
       </div>
       <p class="note-text" v-if="albums.length && !libraryOk">The library could not be checked, so availability is not shown.</p>

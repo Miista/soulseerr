@@ -161,8 +161,8 @@ func TestSearchRejectsBadQueries(t *testing.T) {
 func TestSearchHidesUpstreamErrorDetail(t *testing.T) {
 	fc := &fakeCatalog{searchErr: errors.New("dial tcp 192.0.2.10:8686: connection refused")}
 	rec := get(newMux(fc, &fakeCovers{}), "/api/search?q=radiohead")
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want 502", rec.Code)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
 	}
 	if strings.Contains(rec.Body.String(), "192.0.2.10") {
 		t.Errorf("internal address leaked to the client: %s", rec.Body)
@@ -208,7 +208,7 @@ func TestAlbumDetailErrors(t *testing.T) {
 		t.Errorf("invalid id: status = %d, want 400", bad.Code)
 	}
 	down := get(newMux(&fakeCatalog{detailErr: errors.New("dial tcp 192.0.2.10:8686: refused")}, &fakeCovers{}), "/api/album/"+id1)
-	if down.Code != http.StatusBadGateway || strings.Contains(down.Body.String(), "192.0.2.10") {
+	if down.Code != http.StatusServiceUnavailable || strings.Contains(down.Body.String(), "192.0.2.10") {
 		t.Errorf("upstream failure: status = %d body = %q", down.Code, down.Body)
 	}
 }
@@ -248,7 +248,7 @@ func TestCoverRefusals(t *testing.T) {
 		t.Errorf("no cover: status = %d, Cache-Control = %q", none.Code, none.Header().Get("Cache-Control"))
 	}
 	down := get(newMux(&fakeCatalog{}, &fakeCovers{err: errors.New("connection refused")}), "/api/cover/"+id1)
-	if down.Code != http.StatusBadGateway || strings.Contains(down.Body.String(), "refused") {
+	if down.Code != http.StatusServiceUnavailable || strings.Contains(down.Body.String(), "refused") {
 		t.Errorf("upstream failure: status = %d body = %q", down.Code, down.Body)
 	}
 }
@@ -397,8 +397,8 @@ func TestRequestErrorMapping(t *testing.T) {
 		{"not in metadata", catalog.ErrNotInMetadata, http.StatusUnprocessableEntity},
 		{"unavailable", fmt.Errorf("%w: dial tcp 192.0.2.10:8686: refused", catalog.ErrUnavailable), http.StatusServiceUnavailable},
 		{"SoulSync unavailable", fmt.Errorf("%w: dial tcp 192.0.2.10:8008: refused", soulsync.ErrUnavailable), http.StatusServiceUnavailable},
-		{"something else", errors.New("soulsync /api/v1/wishlist returned 401 Unauthorized"), http.StatusBadGateway},
-		{"a database error", errors.New("database is locked: /app/data/soulseerr.db"), http.StatusBadGateway},
+		{"something else", errors.New("soulsync /api/v1/wishlist returned 401 Unauthorized"), http.StatusServiceUnavailable},
+		{"a database error", errors.New("database is locked: /app/data/soulseerr.db"), http.StatusServiceUnavailable},
 	}
 	for _, c := range cases {
 		rec := postBody(muxWith(&fakeRequests{err: c.err}, adminAuth()), "/api/album/"+id1+"/request", requestBody, sameOrigin)

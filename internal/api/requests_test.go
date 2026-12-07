@@ -100,7 +100,7 @@ func TestDecisionErrorsMapToTheRightStatus(t *testing.T) {
 		"not allowed":         {requests.ErrForbidden, http.StatusForbidden},
 		"Lidarr is down":      {catalog.ErrUnavailable, http.StatusServiceUnavailable},
 		"requests turned off": {catalog.ErrRequestsDisabled, http.StatusForbidden},
-		"read-only SoulSync":  {soulsync.ErrReadOnlyKey, http.StatusBadGateway},
+		"read-only SoulSync":  {soulsync.ErrReadOnlyKey, http.StatusServiceUnavailable},
 		"nobody's playlist":   {&requests.NoProfileError{Name: "bob"}, http.StatusUnprocessableEntity},
 	} {
 		for _, path := range []string{"/api/requests/7/approve", "/api/requests/7/decline"} {
@@ -387,7 +387,7 @@ func TestArtistSearchReturnsTheHitsAndValidatesTheQuery(t *testing.T) {
 		}
 	}
 	fa.err = errors.New("dial tcp 10.0.0.1: secret")
-	if rec := get(mux, "/api/artists?q=ed"); rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "secret") {
+	if rec := get(mux, "/api/artists?q=ed"); rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "secret") {
 		t.Errorf("a failure: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -416,7 +416,7 @@ func TestAnArtistsPageErrors(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want int
-	}{{catalog.ErrInvalidID, 400}, {catalog.ErrNotInMetadata, 404}, {errors.New("metadata: secret"), 502}} {
+	}{{catalog.ErrInvalidID, 400}, {catalog.ErrNotInMetadata, 404}, {errors.New("metadata: secret"), 503}} {
 		rec := get(artistRig(&fakeRequests{}, &fakeArtists{err: c.err}, auth.User), artistPath)
 		if rec.Code != c.want || strings.Contains(rec.Body.String(), "secret") {
 			t.Errorf("%v: %d %s", c.err, rec.Code, rec.Body)
@@ -443,7 +443,7 @@ func TestArtistPhotoRouteServesTheImageAndMapsErrors(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want int
-	}{{catalog.ErrInvalidID, 400}, {coverart.ErrInvalid, 400}, {coverart.ErrNoCover, 404}, {errors.New("dial tcp 10.0.0.1: secret"), 502}} {
+	}{{catalog.ErrInvalidID, 400}, {coverart.ErrInvalid, 400}, {coverart.ErrNoCover, 404}, {errors.New("dial tcp 10.0.0.1: secret"), 503}} {
 		rec := get(artistRig(&fakeRequests{}, &fakeArtists{err: c.err}, auth.User), artistPath+"/photo")
 		if rec.Code != c.want || strings.Contains(rec.Body.String(), "secret") {
 			t.Errorf("%v: %d %s", c.err, rec.Code, rec.Body)

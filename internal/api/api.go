@@ -357,7 +357,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() == nil {
 			s.log.Error().Err(err).Msg(fmt.Sprintf("search for %q failed", q))
 		}
-		http.Error(w, "Search is busy right now. Try again in a moment.", http.StatusBadGateway)
+		http.Error(w, "Search is busy right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -383,7 +383,7 @@ func (s *Server) handleArtistSearch(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() == nil {
 			s.log.Error().Err(err).Msg(fmt.Sprintf("artist search for %q failed", q))
 		}
-		http.Error(w, "Search is busy right now. Try again in a moment.", http.StatusBadGateway)
+		http.Error(w, "Search is busy right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	writeJSON(w, map[string]any{"query": q, "artists": hits})
@@ -416,7 +416,7 @@ func (s *Server) handleArtistPhoto(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() == nil {
 			s.log.Warn().Err(err).Msg("artist photo failed")
 		}
-		http.Error(w, "photo unavailable", http.StatusBadGateway)
+		http.Error(w, "photo unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
@@ -439,7 +439,7 @@ func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		s.log.Warn().Err(err).Msg("artist page failed")
-		http.Error(w, "The artist is unavailable", http.StatusBadGateway)
+		http.Error(w, "This artist could not be loaded right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	s.markPending(page.Albums)
@@ -511,7 +511,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.log.Error().Err(err).Msg("album detail failed")
-		http.Error(w, "Album details are unavailable", http.StatusBadGateway)
+		http.Error(w, "This album could not be loaded right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	out := albumDetail{Detail: d}
@@ -663,7 +663,7 @@ func (s *Server) requestFailed(w http.ResponseWriter, r *http.Request, err error
 		if r.Context().Err() == nil {
 			s.log.Error().Err(err).Msg(what + " failed")
 		}
-		http.Error(w, "Could not complete the request", http.StatusBadGateway)
+		http.Error(w, "Could not complete the request", http.StatusServiceUnavailable)
 	}
 }
 
@@ -1080,7 +1080,7 @@ func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() == nil {
 			s.log.Warn().Err(err).Msg("cover fetch failed")
 		}
-		http.Error(w, "cover unavailable", http.StatusBadGateway)
+		http.Error(w, "cover unavailable", http.StatusServiceUnavailable)
 		return
 	}
 

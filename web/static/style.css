@@ -233,6 +233,8 @@ h1 { margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -0.03em; }
 }
 .empty .title { font-size: 18px; font-weight: 600; }
 .empty .sub { font-size: 14px; color: var(--muted-2); max-width: 360px; }
+.empty.trouble { margin-top: 16px; }
+.empty.trouble .icon { background: var(--surface-solid); color: var(--muted-2); box-shadow: none; border: 1px solid var(--border-2); }
 
 /* Album poster grid (Seerr-style cards) */
 .poster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 22px 16px; }
