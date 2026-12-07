@@ -68,6 +68,7 @@ type Users interface {
 	List() ([]users.User, error)
 	SetApprover(sub string, approver bool) error
 	SetSoulSyncProfile(sub string, profile *int64) error
+	SoulSyncProfile(sub string) (int64, bool)
 }
 
 // Issues is what is wrong, as the Issues page shows it. Fresh runs the checks
@@ -250,6 +251,18 @@ func (s *Server) guard(min auth.Role, h http.HandlerFunc) http.HandlerFunc {
 		httplog.SetUser(r.Context(), p.Sub) // for the access log
 		h(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 	}
+}
+
+// viewerContext is the request's context, with the viewer's own SoulSync profile
+// for the library checks under it, so "on the wishlist" means theirs. A person
+// with no linked profile asks as before.
+func (s *Server) viewerContext(r *http.Request) context.Context {
+	if s.users != nil {
+		if id, ok := s.users.SoulSyncProfile(who(r).Sub); ok {
+			return soulsync.ForProfile(r.Context(), id)
+		}
+	}
+	return r.Context()
 }
 
 // who is the signed-in person behind a guarded request, for the log.
@@ -465,7 +478,7 @@ func (s *Server) handleOwned(w http.ResponseWriter, r *http.Request) {
 	if len(ids) > catalog.MaxOwned {
 		ids = ids[:catalog.MaxOwned]
 	}
-	owned, ok := s.catalog.Owned(r.Context(), ids)
+	owned, ok := s.catalog.Owned(s.viewerContext(r), ids)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{"albums": owned, "libraryOk": ok})
 }
@@ -491,7 +504,7 @@ type earlierApproval struct {
 }
 
 func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
-	d, err := s.catalog.Detail(r.Context(), r.PathValue("id"))
+	d, err := s.catalog.Detail(s.viewerContext(r), r.PathValue("id"))
 	if errors.Is(err, catalog.ErrInvalidID) {
 		http.Error(w, "invalid album id", http.StatusBadRequest)
 		return
@@ -510,8 +523,9 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// The whole album can be asked for when its tracks can, and SoulSync does
-		// not already have it.
-		out.CanRequest = out.CanPickTracks && d.Status != catalog.StatusAvailable
+		// not already have it, nor are all the missing tracks on the viewer's
+		// wishlist already.
+		out.CanRequest = out.CanPickTracks && d.Status != catalog.StatusAvailable && !allWished(d)
 	}
 	if id := r.PathValue("id"); d.Status == "" {
 		pending, err := s.requests.Pending([]string{id})
@@ -537,6 +551,25 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, out)
+}
+
+// allWished: the library was asked, and every track it lacks is on the viewer's
+// wishlist already.
+func allWished(d catalog.Detail) bool {
+	if !d.LibraryOK {
+		return false
+	}
+	wished := false
+	for _, t := range d.Tracks.Tracks {
+		if t.HasFile != nil && *t.HasFile {
+			continue
+		}
+		if !t.Wished {
+			return false
+		}
+		wished = true
+	}
+	return wished
 }
 
 // writeGuard refuses a write that a browser sent on behalf of another site.

@@ -95,7 +95,7 @@ type Photos interface {
 // Library says what is already in the library, by name and artist (SoulSync's
 // library check). The answers are in the order asked.
 type Library interface {
-	LibraryCheck(ctx context.Context, albums, tracks []soulsync.Named) (albumsIn, tracksIn []bool, err error)
+	LibraryCheck(ctx context.Context, albums, tracks []soulsync.Named) (albumsIn []bool, tracksIn []soulsync.Presence, err error)
 }
 
 // Catalog combines the sources.
@@ -188,6 +188,9 @@ type Track struct {
 	Title      string `json:"title"`
 	DurationMs int    `json:"durationMs,omitempty"`
 	HasFile    *bool  `json:"hasFile,omitempty"`
+	// Wished: on the viewer's own SoulSync wishlist already (not in the library
+	// yet), so asking again would change nothing.
+	Wished bool `json:"wished,omitempty"`
 	// Recording is the MusicBrainz recording ID: what a track request names.
 	// Empty when the source did not say, and then the track cannot be picked.
 	Recording string `json:"recording,omitempty"`
@@ -277,8 +280,9 @@ func (c *Catalog) markOwned(ctx context.Context, d *Detail) {
 	d.LibraryOK = true
 	have := 0
 	for i := range d.Tracks.Tracks {
-		has := tracksIn[i]
+		has := tracksIn[i].InLibrary
 		d.Tracks.Tracks[i].HasFile = &has
+		d.Tracks.Tracks[i].Wished = !has && tracksIn[i].InWishlist
 		if has {
 			have++
 		}
@@ -381,7 +385,7 @@ func (c *Catalog) Owned(ctx context.Context, ids []string) (map[string]Ownership
 		}
 		o := Ownership{Total: s.to - s.from}
 		for _, in := range tracksIn[s.from:s.to] {
-			if in {
+			if in.InLibrary {
 				o.Have++
 			}
 		}

@@ -74,13 +74,14 @@ func (f *fakeMeta) Artist(context.Context, string) (lidarrmeta.Artist, error) {
 // fakeLib is SoulSync's library check: what is owned, by "name|artist".
 type fakeLib struct {
 	owned       map[string]bool
+	wished      map[string]bool // on the viewer's wishlist, by "name|artist"
 	err         error
 	calls       int
 	albumsAsked []soulsync.Named
 	tracksAsked []soulsync.Named
 }
 
-func (f *fakeLib) LibraryCheck(_ context.Context, albums, tracks []soulsync.Named) ([]bool, []bool, error) {
+func (f *fakeLib) LibraryCheck(_ context.Context, albums, tracks []soulsync.Named) ([]bool, []soulsync.Presence, error) {
 	f.calls++
 	f.albumsAsked, f.tracksAsked = albums, tracks
 	if f.err != nil {
@@ -90,9 +91,9 @@ func (f *fakeLib) LibraryCheck(_ context.Context, albums, tracks []soulsync.Name
 	for i, x := range albums {
 		a[i] = f.owned[x.Name+"|"+x.Artist]
 	}
-	t := make([]bool, len(tracks))
+	t := make([]soulsync.Presence, len(tracks))
 	for i, x := range tracks {
-		t[i] = f.owned[x.Name+"|"+x.Artist]
+		t[i] = soulsync.Presence{InLibrary: f.owned[x.Name+"|"+x.Artist], InWishlist: f.wished[x.Name+"|"+x.Artist]}
 	}
 	return a, t, nil
 }
@@ -349,6 +350,25 @@ func TestACompilationsTracksAreAskedAboutUnderTheirOwnArtist(t *testing.T) {
 	}
 	if !*d.Tracks.Tracks[0].HasFile || d.Tracks.Tracks[0].Artist != "Burhan G" {
 		t.Errorf("track = %+v", d.Tracks.Tracks[0])
+	}
+}
+
+func TestDetailMarksWhatIsOnTheViewersWishlist(t *testing.T) {
+	// Airbag is owned (and wished: owning wins); the second track is only wished.
+	lib := &fakeLib{owned: map[string]bool{"Airbag|Radiohead": true}, wished: map[string]bool{"Airbag|Radiohead": true}}
+	d, err := New(&fakeSearch{}, &fakeMeta{album: okcMeta()}, lib).Detail(context.Background(), id1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := d.Tracks.Tracks[1]
+	lib.wished[second.Title+"|Radiohead"] = true
+	d, _ = New(&fakeSearch{}, &fakeMeta{album: okcMeta()}, lib).Detail(context.Background(), id1)
+	if h := d.Tracks.Tracks; h[0].Wished || !h[1].Wished || *h[1].HasFile {
+		t.Errorf("wished marks wrong: %+v", h)
+	}
+	// Wished is not owned: the album is still not complete.
+	if d.Status != StatusNone || d.Library.TracksHave != 1 {
+		t.Errorf("status %q, library %+v", d.Status, d.Library)
 	}
 }
 

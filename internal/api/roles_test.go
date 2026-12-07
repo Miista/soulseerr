@@ -56,6 +56,14 @@ func (f *fakeUsers) SetSoulSyncProfile(sub string, id *int64) error {
 	}
 	return users.ErrNotFound
 }
+func (f *fakeUsers) SoulSyncProfile(sub string) (int64, bool) {
+	for _, u := range f.list {
+		if u.Sub == sub && u.SoulSyncProfile != nil {
+			return *u.SoulSyncProfile, true
+		}
+	}
+	return 0, false
+}
 func (f *fakeUsers) SetApprover(sub string, a bool) error {
 	f.calls++
 	if f.err != nil {
@@ -503,6 +511,25 @@ func TestIssuesAreNeverShownToANonAdmin(t *testing.T) {
 		rec := call(rg, "GET", "/api/issues", "")
 		if rec.Code != 403 || strings.Contains(rec.Body.String(), "secret detail") {
 			t.Errorf("%v: %d %s", role, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestAllWished(t *testing.T) {
+	yes, no := true, false
+	tr := func(has *bool, wished bool) catalog.Track { return catalog.Track{HasFile: has, Wished: wished} }
+	for _, tc := range []struct {
+		name   string
+		d      catalog.Detail
+		expect bool
+	}{
+		{"every missing track wished", catalog.Detail{LibraryOK: true, Tracks: catalog.TrackList{Tracks: []catalog.Track{tr(&yes, false), tr(&no, true)}}}, true},
+		{"one missing track not wished", catalog.Detail{LibraryOK: true, Tracks: catalog.TrackList{Tracks: []catalog.Track{tr(&no, true), tr(&no, false)}}}, false},
+		{"nothing missing, nothing wished", catalog.Detail{LibraryOK: true, Tracks: catalog.TrackList{Tracks: []catalog.Track{tr(&yes, false)}}}, false},
+		{"library not asked", catalog.Detail{Tracks: catalog.TrackList{Tracks: []catalog.Track{tr(nil, true)}}}, false},
+	} {
+		if got := allWished(tc.d); got != tc.expect {
+			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
 }

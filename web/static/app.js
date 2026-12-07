@@ -999,7 +999,7 @@ function App() {
     // pickable: a track that can be asked for: not in the library, and with a
     // recording ID to name it by.
     pickable(t) {
-      return !!t.recording && t.hasFile !== true;
+      return !!t.recording && t.hasFile !== true && !t.wished;
     },
 
     // sheetPickable: a missing track on the album page can be ticked straight in

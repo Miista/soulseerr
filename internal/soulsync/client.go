@@ -440,10 +440,12 @@ func (w Wish) trackData(t WishTrack) map[string]any {
 	return d
 }
 
-// AddWish puts the tracks on the profile's wishlist and starts a wishlist run
-// at once, rather than waiting for SoulSync's own timer. A run that could not
-// be started (one is going) is ErrBusy: the tracks are on the wishlist, the next
-// run takes them. A track SoulSync turns down stops it there, with its words.
+// AddWish puts the tracks on the profile's wishlist and starts downloading just
+// those tracks for that profile at once, grouped by album, rather than waiting for
+// SoulSync's own timer (SoulSync 3.7.2, #2429; SoulSync checks the library first).
+// A start that could not happen (a run is going, or SoulSync said no) is ErrBusy:
+// the tracks are on the wishlist and the timer's next run takes them. A track
+// SoulSync turns down stops it there, with its words.
 func (c *Client) AddWish(ctx context.Context, profile int64, w Wish) error {
 	if !c.Enabled() {
 		return ErrNotConfigured
@@ -472,7 +474,17 @@ func (c *Client) AddWish(ctx context.Context, profile int64, w Wish) error {
 			return err
 		}
 	}
-	return c.callAs(ctx, http.MethodPost, "/api/v1/wishlist/process", profile, map[string]any{}, nil)
+	ids := make([]string, 0, len(w.Tracks))
+	for _, t := range w.Tracks {
+		ids = append(ids, t.Recording)
+	}
+	err := c.callAs(ctx, http.MethodPost, "/api/v1/wishlist/process", profile,
+		map[string]any{"track_ids": ids, "profile_id": profile}, nil)
+	var rejected *RejectedError
+	if errors.As(err, &rejected) {
+		return ErrBusy
+	}
+	return err
 }
 
 // Named is an album or a track by its name and its artist, as SoulSync's
@@ -480,6 +492,29 @@ func (c *Client) AddWish(ctx context.Context, profile int64, w Wish) error {
 type Named struct {
 	Name   string `json:"name"`
 	Artist string `json:"artist"`
+}
+
+// Presence is what SoulSync says about one track: in the library, and on the
+// wishlist of the profile the question was asked for (none: profile 1's).
+type Presence struct {
+	InLibrary  bool
+	InWishlist bool
+}
+
+type profileKey struct{}
+
+// ForProfile makes the library checks under ctx answer "on the wishlist" for
+// that SoulSync profile: the person looking (SoulSync 3.7.2, #2430). 0 is nobody.
+func ForProfile(ctx context.Context, profile int64) context.Context {
+	if profile <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, profileKey{}, profile)
+}
+
+func profileFrom(ctx context.Context) int64 {
+	id, _ := ctx.Value(profileKey{}).(int64)
+	return id
 }
 
 // LibraryCheck asks SoulSync which albums and tracks are already in the
@@ -491,12 +526,12 @@ type Named struct {
 // more without it: MusicBrainz credits Anders "Anden" Matthesen where the file
 // says Anders Matthesen, and SoulSync folds case and accents but not that. If the
 // second ask fails, the first answers stand.
-func (c *Client) LibraryCheck(ctx context.Context, albums, tracks []Named) (albumsIn, tracksIn []bool, err error) {
+func (c *Client) LibraryCheck(ctx context.Context, albums, tracks []Named) (albumsIn []bool, tracksIn []Presence, err error) {
 	if !c.Enabled() {
 		return nil, nil, ErrNotConfigured
 	}
 	if len(albums) == 0 && len(tracks) == 0 {
-		return []bool{}, []bool{}, nil
+		return []bool{}, []Presence{}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
@@ -504,8 +539,12 @@ func (c *Client) LibraryCheck(ctx context.Context, albums, tracks []Named) (albu
 	if err != nil {
 		return nil, nil, err
 	}
+	trackFound := make([]bool, len(tracksIn))
+	for i, p := range tracksIn {
+		trackFound[i] = p.InLibrary
+	}
 	againAlbums, albumAt := retryWithoutNickname(albums, albumsIn)
-	againTracks, trackAt := retryWithoutNickname(tracks, tracksIn)
+	againTracks, trackAt := retryWithoutNickname(tracks, trackFound)
 	if len(againAlbums) == 0 && len(againTracks) == 0 {
 		return albumsIn, tracksIn, nil
 	}
@@ -516,8 +555,10 @@ func (c *Client) LibraryCheck(ctx context.Context, albums, tracks []Named) (albu
 	for i, in := range a2 {
 		albumsIn[albumAt[i]] = albumsIn[albumAt[i]] || in
 	}
-	for i, in := range t2 {
-		tracksIn[trackAt[i]] = tracksIn[trackAt[i]] || in
+	for i, p := range t2 {
+		at := &tracksIn[trackAt[i]]
+		at.InLibrary = at.InLibrary || p.InLibrary
+		at.InWishlist = at.InWishlist || p.InWishlist
 	}
 	return albumsIn, tracksIn, nil
 }
@@ -553,7 +594,7 @@ func WithoutNickname(artist string) string {
 }
 
 // libraryCheck is one ask of the library check.
-func (c *Client) libraryCheck(ctx context.Context, albums, tracks []Named) (albumsIn, tracksIn []bool, err error) {
+func (c *Client) libraryCheck(ctx context.Context, albums, tracks []Named) (albumsIn []bool, tracksIn []Presence, err error) {
 	if albums == nil {
 		albums = []Named{}
 	}
@@ -563,10 +604,15 @@ func (c *Client) libraryCheck(ctx context.Context, albums, tracks []Named) (albu
 	var out struct {
 		Albums []bool `json:"albums"`
 		Tracks []struct {
-			InLibrary bool `json:"in_library"`
+			InLibrary  bool `json:"in_library"`
+			InWishlist bool `json:"in_wishlist"`
 		} `json:"tracks"`
 	}
-	if err := c.call(ctx, http.MethodPost, "/api/enhanced-search/library-check", map[string]any{"albums": albums, "tracks": tracks}, &out); err != nil {
+	body := map[string]any{"albums": albums, "tracks": tracks}
+	if profile := profileFrom(ctx); profile > 0 {
+		body["profile_id"] = profile
+	}
+	if err := c.call(ctx, http.MethodPost, "/api/enhanced-search/library-check", body, &out); err != nil {
 		return nil, nil, err
 	}
 	// The route answers an empty result when its own check fails, rather than an
@@ -575,9 +621,9 @@ func (c *Client) libraryCheck(ctx context.Context, albums, tracks []Named) (albu
 		return nil, nil, fmt.Errorf("%w: the library check answered for %d of %d albums and %d of %d tracks",
 			ErrUnavailable, len(out.Albums), len(albums), len(out.Tracks), len(tracks))
 	}
-	tracksIn = make([]bool, len(out.Tracks))
+	tracksIn = make([]Presence, len(out.Tracks))
 	for i, t := range out.Tracks {
-		tracksIn[i] = t.InLibrary
+		tracksIn[i] = Presence{InLibrary: t.InLibrary, InWishlist: t.InWishlist}
 	}
 	return out.Albums, tracksIn, nil
 }

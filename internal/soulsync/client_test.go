@@ -27,9 +27,14 @@ type fake struct {
 	wishedFor  []string         // and the X-Profile-Id it came with
 	processed  int
 	processFor string
-	refuseWish bool // answer an add with 409, nothing written
+	processIDs []any // the track_ids a run was started for
+	processPID any   // and the profile_id in its body
+	refuseRun  bool  // answer a start with 400, as when none of the ids is on the wishlist
+	refuseWish bool  // answer an add with 409, nothing written
 
 	owned      map[string]bool // "name|artist" in the library
+	onWishlist map[string]bool // "profile|name|artist" on that profile's wishlist
+	checkedFor any             // the profile_id the last library check named
 	checks     int
 	checkFails bool // the library check's own failure: an empty answer, 200
 }
@@ -104,9 +109,16 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, a := range ask.Albums {
 			albums = append(albums, f.owned[a.Name+"|"+a.Artist])
 		}
+		// in_wishlist is profile 1's unless an admin key names another (#2430).
+		f.checkedFor = in["profile_id"]
+		profile := "1"
+		if f.checkedFor != nil {
+			profile = fmt.Sprint(f.checkedFor)
+		}
 		tracks := []map[string]any{}
 		for _, t := range ask.Tracks {
-			tracks = append(tracks, map[string]any{"in_library": f.owned[t.Name+"|"+t.Artist], "in_wishlist": false})
+			tracks = append(tracks, map[string]any{"in_library": f.owned[t.Name+"|"+t.Artist],
+				"in_wishlist": f.onWishlist[profile+"|"+t.Name+"|"+t.Artist]})
 		}
 		b, _ := json.Marshal(map[string]any{"albums": albums, "tracks": tracks})
 		_, _ = w.Write(b)
@@ -124,6 +136,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/wishlist/process":
 		f.processed++
 		f.processFor = r.Header.Get("X-Profile-Id")
+		f.processIDs, f.processPID = in["track_ids"].([]any), in["profile_id"]
+		if f.refuseRun {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"success": false, "data": null, "error": {"code": "WISHLIST_ERROR", "message": "No matching tracks."}}`))
+			return
+		}
 		if f.busy {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"success": false, "data": null, "error": {"code": "ALREADY_RUNNING", "message": "Wishlist processing is already running."}}`))
@@ -281,7 +299,7 @@ func TestLibraryCheckAsksByNameAndAnswersInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(albums) != 2 || albums[0] || !albums[1] || len(tracks) != 2 || !tracks[0] || tracks[1] {
+	if len(albums) != 2 || albums[0] || !albums[1] || len(tracks) != 2 || !tracks[0].InLibrary || tracks[1].InLibrary {
 		t.Errorf("albums %v tracks %v", albums, tracks)
 	}
 	if a, tr, err := c.LibraryCheck(context.Background(), nil, nil); err != nil || len(a) != 0 || len(tr) != 0 || f.checks != 1 {
@@ -302,8 +320,12 @@ func TestANicknamedCreditIsAskedAgainWithoutIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []bool{true, true, false, false}; fmt.Sprint(tracks) != fmt.Sprint(want) {
-		t.Errorf("tracks %v, want %v", tracks, want)
+	got := []bool{}
+	for _, p := range tracks {
+		got = append(got, p.InLibrary)
+	}
+	if want := []bool{true, true, false, false}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("tracks %v, want %v", got, want)
 	}
 	if f.checks != 2 {
 		t.Errorf("%d checks, want 2", f.checks)
@@ -445,6 +467,41 @@ func TestAddWishPutsEachTrackOnTheProfilesWishlistAsACompilationTrack(t *testing
 	}
 	if f.processed != 1 || f.processFor != "2" {
 		t.Errorf("a wishlist run should start at once for profile 2: %d, %q", f.processed, f.processFor)
+	}
+	// Just these tracks, for the asker (#2429), not the whole wishlist.
+	if fmt.Sprint(f.processIDs) != "[aaaaaaaa-0000-4000-8000-000000000019 "+fmt.Sprint(f.wished[1]["track_data"].(map[string]any)["id"])+"]" ||
+		f.processPID != float64(2) {
+		t.Errorf("run started for %v, profile %v", f.processIDs, f.processPID)
+	}
+}
+
+func TestARunSoulSyncWillNotStartLeavesTheWishesForItsTimer(t *testing.T) {
+	c, f := rig(t)
+	f.refuseRun = true
+	if err := c.AddWish(context.Background(), 2, julemusik()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.wished) != 2 {
+		t.Errorf("the tracks should be on the wishlist anyway, %d are", len(f.wished))
+	}
+}
+
+func TestTheLibraryCheckAnswersTheWishlistOfTheProfileInContext(t *testing.T) {
+	c, f := rig(t)
+	f.owned = map[string]bool{"Airbag|Radiohead": true}
+	f.onWishlist = map[string]bool{"2|Lucky|Radiohead": true, "1|Let Down|Radiohead": true}
+	ask := []Named{{Name: "Airbag", Artist: "Radiohead"}, {Name: "Lucky", Artist: "Radiohead"}, {Name: "Let Down", Artist: "Radiohead"}}
+
+	_, tracks, err := c.LibraryCheck(ForProfile(context.Background(), 2), nil, ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.checkedFor != float64(2) || !tracks[0].InLibrary || !tracks[1].InWishlist || tracks[2].InWishlist {
+		t.Errorf("for profile 2: asked %v, got %+v", f.checkedFor, tracks)
+	}
+	// Nobody linked: no profile named, SoulSync answers as before.
+	if _, _, err := c.LibraryCheck(ForProfile(context.Background(), 0), nil, ask); err != nil || f.checkedFor != nil {
+		t.Errorf("no profile should be named: %v, %v", f.checkedFor, err)
 	}
 }
 

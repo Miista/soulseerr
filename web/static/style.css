@@ -337,6 +337,7 @@ h1 { margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -0.03em; }
 .tracklist li.picked .name { color: inherit; }
 .tracklist .have-pick { justify-self: center; align-self: center; margin: 0; width: 16px; height: 16px; accent-color: oklch(0.6 0.2 290); cursor: pointer; }
 .tracklist .track-artist { color: var(--faint); }
+.tracklist .tag.wished { margin-left: 8px; font-size: 11px; vertical-align: 1px; }
 .req-picked { font-size: 12px; color: var(--faint); margin-top: 2px; overflow-wrap: anywhere; }
 .kind-pill.tracks { background: oklch(0.55 0.17 250 / .92); }
 
