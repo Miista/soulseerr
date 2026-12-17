@@ -1,6 +1,6 @@
 module github.com/Miista/soulseerr
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/miista/authy v0.1.3
