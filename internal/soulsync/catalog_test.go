@@ -2,6 +2,7 @@ package soulsync
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -44,15 +45,35 @@ const (
  {"artists":["Burhan G"],"id":"1","name":"Tinka"}
 ]}`
 
+	// What SoulSync 3.7.2 answers for an iTunes or Deezer ID it does not know: a
+	// 200 with another source's guess.
+	bogusAnswer = `{"album":{"_source":"discogs","album_type":"album","artist":"Unknown Artist","artist_id":"","id":"999","name":"Unknown Album","provider":"discogs","source":"discogs"},
+"source":"itunes","success":true,"tracks":[{"artists":["Unknown Artist"],"id":"1","name":"Track 1","track_number":1}]}`
+
+	// A Deezer album as SoulSync 3.7.2 answers it: no label, no external_urls.
+	deezerAnswer = `{"album":{"_source":"deezer","album_type":"album","artist":"Radiohead","artist_id":"399","artist_name":"Radiohead","artists":[{"id":"399","name":"Radiohead"}],
+"duration_ms":3218000,"id":"14879699","image_url":"https://e-cdns-images.dzcdn.net/images/cover/x/500x500.jpg","images":[{"height":1000,"url":"https://e-cdns-images.dzcdn.net/images/cover/x/1000x1000.jpg","width":1000}],
+"name":"OK Computer","provider":"deezer","release_date":"1997-05-21","source":"deezer","total_tracks":12},
+"source":"deezer","success":true,"tracks":[
+ {"_source":"deezer","album":{"id":"14879699"},"artists":["Radiohead"],"disc_number":1,"duration_ms":284000,"explicit":false,"external_ids":{"isrc":"GBAYE9700141"},"external_urls":{"deezer":"https://www.deezer.com/track/137217782"},
+  "id":"137217782","isrc":"GBAYE9700141","musicbrainz_id":"","name":"Airbag","preview_url":null,"provider":"deezer","source":"deezer","track_number":1,"uri":""}
+]}`
+
+	// A search while SoulSync's primary source is Deezer.
+	deezerSearchAnswer = `{"primary_source":"deezer","alternate_sources":["spotify"],
+"deezer_albums":[{"album_type":"album","artist":"Radiohead","id":"14879699","image_url":"https://e-cdns-images.dzcdn.net/images/cover/x/500x500.jpg","name":"OK Computer","release_date":"1997-05-21","source":"deezer","total_tracks":12}],
+"deezer_artists":[{"id":"399","name":"Radiohead","image_url":"","source":"deezer"}],"deezer_tracks":[]}`
+
 	discoAnswer = `{"albums":[{"album_type":"album","id":"4LFXQ3jRMCw0lLYhqvZT3W","image_url":"https://i.scdn.co/image/tn3","name":"Ternet Ninja 3 (Soundtrack)","release_date":"2025","title":"Ternet Ninja 3 (Soundtrack)","track_count":10,"year":"2025","owned":null}],
 "artist_info":{"about":"","image_url":"https://i.scdn.co/image/artist","musicbrainz_id":null},"eps":[],
 "singles":[{"album_type":"single","id":"7hmXhdydYrG7UPqvyCH0j1","image_url":"https://i.scdn.co/image/julesne","name":"Julesne","release_date":"2018-11-30","track_count":1}],"source":"spotify"}`
 )
 
 type catalogFake struct {
-	t     *testing.T
-	paths []string
-	query string
+	t       *testing.T
+	primary string // SoulSync's primary search source; "" is spotify
+	paths   []string
+	query   string
 }
 
 func (f *catalogFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +85,18 @@ func (f *catalogFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/enhanced-search":
+		if f.primary == "deezer" {
+			_, _ = w.Write([]byte(deezerSearchAnswer))
+			return
+		}
 		_, _ = w.Write([]byte(searchAnswer))
+	case r.URL.Path == "/api/album/14879699/tracks":
+		_, _ = w.Write([]byte(deezerAnswer))
+	case r.URL.Path == "/api/album/999/tracks":
+		_, _ = w.Write([]byte(bogusAnswer))
+	case r.URL.Path == "/api/album/missingSpotify/tracks":
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error": "Album not found"}`))
 	case r.URL.Path == "/api/album/0BIqGyO8QPN16XKQ1e9eD2/tracks":
 		_, _ = w.Write([]byte(ternetAnswer))
 	case r.URL.Path == "/api/album/1097861387/tracks":
@@ -156,6 +188,52 @@ func TestAlbumTracksOfAnUnknownOrBadAlbum(t *testing.T) {
 	}
 	if len(f.paths) != n {
 		t.Error("a bad ID must not reach SoulSync")
+	}
+}
+
+func TestAnAlbumSoulSyncDoesNotHaveIsNotFound(t *testing.T) {
+	c, _ := catalogRig(t)
+	// Spotify: a 404.
+	if _, err := c.AlbumTracks(context.Background(), "spotify", "missingSpotify"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("404: %v", err)
+	}
+	// iTunes and Deezer: a 200 with Discogs' "Unknown Artist" guess.
+	for _, src := range []string{"itunes", "deezer"} {
+		if a, err := c.AlbumTracks(context.Background(), src, "999"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s bogus answer: %+v, %v", src, a, err)
+		}
+	}
+}
+
+func TestADeezerAlbumNeedsNoLabelOrLinks(t *testing.T) {
+	c, _ := catalogRig(t)
+	a, err := c.AlbumTracks(context.Background(), "deezer", "14879699")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Album.Name != "OK Computer" || a.Album.Artist != "Radiohead" || a.Album.ArtistID != "399" || a.Album.Label != "" || a.Album.URL != "" ||
+		!strings.Contains(a.Album.Image, "1000x1000") || len(a.Tracks) != 1 || a.Tracks[0].ID != "137217782" || a.Tracks[0].Artists[0].Name != "Radiohead" {
+		t.Errorf("deezer album %+v", a)
+	}
+}
+
+func TestSearchReadsTheListsOfAnotherPrimarySource(t *testing.T) {
+	c, f := catalogRig(t)
+	f.primary = "deezer"
+	res, err := c.Search(context.Background(), "ok computer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Source != "deezer" || len(res.Albums) != 1 || res.Albums[0].Source != "deezer" || res.Albums[0].ID != "14879699" ||
+		len(res.Artists) != 1 || res.Artists[0].Source != "deezer" {
+		t.Errorf("result %+v", res)
+	}
+}
+
+func TestPickListFallsBackToAnyListWithTheSuffix(t *testing.T) {
+	raw := map[string]json.RawMessage{"primary_source": json.RawMessage(`"tidal"`), "x_albums": json.RawMessage(`null`), "other_albums": json.RawMessage(`[{"id":"1"}]`)}
+	if got := string(pickList(raw, "tidal", "_albums")); got != `[{"id":"1"}]` {
+		t.Errorf("got %s", got)
 	}
 }
 

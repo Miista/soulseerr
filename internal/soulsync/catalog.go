@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -176,6 +177,21 @@ type albumJSON struct {
 	Label        string            `json:"label"`
 	Source       string            `json:"source"`
 	ExternalURLs map[string]string `json:"external_urls"`
+	// Where SoulSync says the album came from. An unknown iTunes or Deezer ID is
+	// answered with some other source's guess (Discogs' "Unknown Artist"), which
+	// is not the album that was asked for.
+	SourceTag string `json:"_source"`
+	Provider  string `json:"provider"`
+}
+
+// answeredFrom is the source SoulSync says an album answer came from, if it says.
+func (a albumJSON) answeredFrom() string {
+	for _, s := range []string{a.SourceTag, a.Source, a.Provider} {
+		if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // sourceOf is the source an album's ID really belongs to. SoulSync's free Spotify
@@ -260,18 +276,24 @@ func (c *Client) Search(ctx context.Context, query string) (SearchResult, error)
 	}
 	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
-	var out struct {
-		Primary string       `json:"primary_source"`
-		Albums  []albumJSON  `json:"spotify_albums"`
-		Artists []artistJSON `json:"spotify_artists"`
-	}
-	if err := c.call(ctx, "POST", "/api/enhanced-search", map[string]any{"query": query}, &out); err != nil {
+	var raw map[string]json.RawMessage
+	if err := c.call(ctx, "POST", "/api/enhanced-search", map[string]any{"query": query}, &raw); err != nil {
 		return SearchResult{}, err
 	}
-	primary := strings.ToLower(strings.TrimSpace(out.Primary))
+	var primary string
+	_ = json.Unmarshal(raw["primary_source"], &primary)
+	primary = strings.ToLower(strings.TrimSpace(primary))
 	if primary == "" {
 		primary = "spotify"
 	}
+	// The lists are named after SoulSync's primary source ("spotify_albums" while
+	// it searches Spotify); another primary has its own names.
+	var out struct {
+		Albums  []albumJSON
+		Artists []artistJSON
+	}
+	_ = json.Unmarshal(pickList(raw, primary, "_albums"), &out.Albums)
+	_ = json.Unmarshal(pickList(raw, primary, "_artists"), &out.Artists)
 	res := SearchResult{Source: primary, Albums: []CatalogAlbum{}, Artists: []CatalogArtist{}}
 	for _, a := range out.Albums {
 		al := a.toCatalog(primary)
@@ -289,6 +311,27 @@ func (c *Client) Search(ctx context.Context, query string) (SearchResult, error)
 		res.Artists = append(res.Artists, CatalogArtist{Source: src, ID: id, Name: strings.TrimSpace(a.Name), Image: a.ImageURL})
 	}
 	return res, nil
+}
+
+// pickList is "<primary><suffix>" from a search answer, else the first key with
+// that suffix that holds a list (in key order, so the choice is stable).
+func pickList(raw map[string]json.RawMessage, primary, suffix string) json.RawMessage {
+	if v, ok := raw[primary+suffix]; ok {
+		return v
+	}
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		if strings.HasSuffix(k, suffix) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if v := bytes.TrimSpace(raw[k]); len(v) > 0 && v[0] == '[' {
+			return v
+		}
+	}
+	return nil
 }
 
 // AlbumWithTracks is an album and its track list, as SoulSync's album dialog shows it.
@@ -330,7 +373,13 @@ func (c *Client) AlbumTracks(ctx context.Context, source, id string) (AlbumWithT
 		}
 		return AlbumWithTracks{}, err
 	}
-	if (out.Success != nil && !*out.Success) || (string(out.Album.ID) == "" && len(out.Tracks) == 0) {
+	// Not the album asked for: SoulSync said so, it has no tracks, or the answer
+	// came from another source than the one asked (its fallback guess for an
+	// unknown iTunes or Deezer ID).
+	if (out.Success != nil && !*out.Success) || len(out.Tracks) == 0 {
+		return AlbumWithTracks{}, ErrNotFound
+	}
+	if from := out.Album.answeredFrom(); from != "" && from != source {
 		return AlbumWithTracks{}, ErrNotFound
 	}
 	al := out.Album.toCatalog(source)
