@@ -9,6 +9,12 @@ const DEBOUNCE_MS = 600;
 const SWIPE_W = 96; // how far a row slides to show its Delete button
 const MIN_QUERY = 2;
 const PLAYLIST_FIRST = 50; // tracks a playlist preview lists before "Show all"
+// artistHash is an artist page's address: its ID, and its name, which SoulSync
+// needs alongside the ID and cannot give back from the ID alone.
+function artistHash(id, name) {
+  return '#artist=' + id + (name ? '&name=' + encodeURIComponent(name) : '');
+}
+
 // ID is an album or artist in the catalogue SoulSync searches: <source>:<id>.
 const ID = /^(spotify|itunes|deezer):[A-Za-z0-9]{1,64}$/;
 // LINK is something pasted rather than typed: an address, or Apple's itunes:/applemusic: URIs.
@@ -770,7 +776,7 @@ function App() {
     },
 
     openArtist(hit) {
-      history.pushState({ artist: hit.id }, '', location.pathname + location.search + '#artist=' + hit.id);
+      history.pushState({ artist: hit.id }, '', location.pathname + location.search + artistHash(hit.id, hit.name));
       this.showArtist(hit.id, hit.name, hit.disambiguation);
     },
 
@@ -948,8 +954,8 @@ function App() {
       let ctx = { from: 'search', artist: '' };
       let hash = '#album=' + card.id;
       if (this.artist && this.page === 'search') {
-        ctx = { from: 'artist', artist: this.artist.id };
-        hash += '&artist=' + this.artist.id;
+        ctx = { from: 'artist', artist: this.artist.id, name: this.artist.name || '' };
+        hash += '&artist=' + this.artist.id + (ctx.name ? '&name=' + encodeURIComponent(ctx.name) : '');
       } else if (this.page === 'requests') {
         ctx = { from: 'requests', artist: '' };
         hash += '&from=requests';
@@ -962,7 +968,7 @@ function App() {
 
     // backLabel is what the album page's back link says.
     backLabel() {
-      if (this.albumCtx.from === 'artist') return (this.artist && this.artist.name) || 'Artist';
+      if (this.albumCtx.from === 'artist') return (this.artist && this.artist.name) || 'Releases';
       return this.albumCtx.from === 'requests' ? 'Requests' : 'Search';
     },
 
@@ -973,9 +979,9 @@ function App() {
       const id = q.get('album');
       if (!id || !ID.test(id)) return null;
       const artist = q.get('artist');
-      if (artist && ID.test(artist)) return { id, ctx: { from: 'artist', artist } };
-      if (q.get('from') === 'requests') return { id, ctx: { from: 'requests', artist: '' } };
-      return { id, ctx: { from: 'search', artist: '' } };
+      if (artist && ID.test(artist)) return { id, ctx: { from: 'artist', artist, name: (q.get('name') || '').slice(0, 200) } };
+      if (q.get('from') === 'requests') return { id, ctx: { from: 'requests', artist: '', name: '' } };
+      return { id, ctx: { from: 'search', artist: '', name: '' } };
     },
 
     async show(card) {
@@ -1154,7 +1160,7 @@ function App() {
       // Opened by a reload or a pasted link: there is no earlier page to go back to, so go to
       // the place the address names.
       const c = this.albumCtx;
-      const target = c.from === 'artist' ? '#artist=' + c.artist : c.from === 'requests' ? '#/requests' : '';
+      const target = c.from === 'artist' ? artistHash(c.artist, c.name) : c.from === 'requests' ? '#/requests' : '';
       history.replaceState(null, '', location.pathname + location.search + target);
     },
 
@@ -1177,15 +1183,18 @@ function App() {
       }
       // An artist's hash shows their page in Search; an album's hash opens its sheet
       // over whatever is showing, so the artist's page stays behind it.
-      const am = /^#artist=(.+)$/.exec(location.hash);
-      if (am && ID.test(am[1])) {
+      // #artist=<id>&name=<name>: the name travels in the address, since SoulSync
+      // cannot be asked for it by the ID alone.
+      const aq = /^#artist=/.test(location.hash) ? new URLSearchParams(location.hash.slice(1)) : null;
+      const am = aq && ID.test(aq.get('artist') || '') ? [null, aq.get('artist'), (aq.get('name') || '').slice(0, 200)] : null;
+      if (am) {
         if (this.selected) {
           detailSeq++;
           this.selected = null;
           this.restoreScroll();
         }
         if (this.page !== 'search') this.showPage('search');
-        if (!this.artist || this.artist.id !== am[1]) this.showArtist(am[1]);
+        if (!this.artist || this.artist.id !== am[1]) this.showArtist(am[1], am[2]);
         return;
       }
       if (!/^#album=/.test(location.hash)) this.artist = null;
@@ -1197,7 +1206,7 @@ function App() {
         this.albumCtx = alb.ctx;
         if (alb.ctx.from === 'artist') {
           if (this.page !== 'search') this.showPage('search');
-          if (!this.artist || this.artist.id !== alb.ctx.artist) this.showArtist(alb.ctx.artist);
+          if (!this.artist || this.artist.id !== alb.ctx.artist) this.showArtist(alb.ctx.artist, alb.ctx.name);
         } else if (alb.ctx.from === 'requests') {
           this.artist = null;
           if (this.page !== 'requests') this.showPage('requests');

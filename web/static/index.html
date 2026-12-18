@@ -70,7 +70,7 @@
       <div class="artist-head">
         <img class="artist-photo" v-if="artist?.photo" :src="artist?.photo" alt="" @error="$event.target.remove()">
         <div class="artist-head-text">
-          <h1>{{ artist?.name || 'Artist' }} <span class="kind-pill artist head-pill">Artist</span></h1>
+          <h1>{{ artist?.name || 'Releases' }} <span class="kind-pill artist head-pill" v-if="artist?.name">Artist</span></h1>
         </div>
       </div>
     </div>
