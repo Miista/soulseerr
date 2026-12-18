@@ -369,8 +369,17 @@ func (c *Client) Add(ctx context.Context, p Playlist, profile int64) (string, er
 // the right album: a compilation under Various Artists, not under each track's
 // artist, which is what happens when a track arrives without its album's credit.
 type Wish struct {
-	AlbumID        string      `json:"albumId"`             // MusicBrainz release-group ID
-	ReleaseID      string      `json:"releaseId,omitempty"` // the release the track list came from, if known
+	// AlbumID is soulseerr's ID for the album: "<source>:<id>" (or, in requests
+	// stored before soulseerr searched through SoulSync, a MusicBrainz release group).
+	AlbumID string `json:"albumId"`
+	// ReleaseID is the album's own ID in Source (before: the MusicBrainz release
+	// the track list came from). SoulSync files a wish under <track>::<this>.
+	ReleaseID string `json:"releaseId,omitempty"`
+	// Source is the catalogue the IDs belong to (spotify, itunes, deezer). Empty
+	// in requests stored before soulseerr searched through SoulSync: MusicBrainz.
+	Source string `json:"source,omitempty"`
+	// Cover is the album's cover in its source.
+	Cover          string      `json:"cover,omitempty"`
 	Album          string      `json:"album"`
 	AlbumArtist    string      `json:"albumArtist"`
 	Type           string      `json:"type,omitempty"`           // MusicBrainz primary type: Album, Single, EP, …
@@ -382,7 +391,7 @@ type Wish struct {
 
 // WishTrack is one track of a Wish.
 type WishTrack struct {
-	Recording  string `json:"recording"` // MusicBrainz recording ID: the wishlist's track ID
+	Recording  string `json:"recording"` // the track's ID in the wish's source (a MusicBrainz recording in old requests)
 	Title      string `json:"title"`
 	Artist     string `json:"artist"`
 	Disc       int    `json:"disc"`
@@ -399,6 +408,8 @@ func (w Wish) albumType() string {
 		}
 	}
 	switch strings.ToLower(w.Type) {
+	case "compilation":
+		return "compilation"
 	case "single":
 		return "single"
 	case "ep":
@@ -416,7 +427,12 @@ func (w Wish) trackData(t WishTrack) map[string]any {
 		"artists":      []map[string]string{{"name": w.AlbumArtist}},
 		"release_date": w.Date,
 		"total_tracks": w.TrackTotal,
-		"images":       []map[string]any{{"url": "https://coverartarchive.org/release-group/" + w.AlbumID + "/front-500"}},
+	}
+	switch {
+	case w.Cover != "":
+		album["images"] = []map[string]any{{"url": w.Cover}}
+	case w.Source == "":
+		album["images"] = []map[string]any{{"url": "https://coverartarchive.org/release-group/" + w.AlbumID + "/front-500"}}
 	}
 	if w.ReleaseID != "" {
 		album["id"] = w.ReleaseID
@@ -432,7 +448,7 @@ func (w Wish) trackData(t WishTrack) map[string]any {
 		"album":        album,
 		"track_number": t.Number,
 		"disc_number":  t.Disc,
-		"source":       "musicbrainz",
+		"source":       firstOf(w.Source, "musicbrainz"),
 	}
 	if t.DurationMs > 0 {
 		d["duration_ms"] = t.DurationMs

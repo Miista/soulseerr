@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	recAirbag  = "4a7fea2e-545b-4c63-bc9a-9943cc3a29d7"
-	recParanoi = "3b9f0f88-1f3e-4a0e-9d4e-111111111111"
-	recLucky   = "5c1e2a90-7c6f-4f8e-8a3e-222222222222"
+	recAirbag  = "0x7ZtQb2BTc7KPnoa6S8fJ"
+	recParanoi = "1Xi84slp6FryDSCbzq4UCD"
+	recLucky   = "2hU5zKOw8dkkmTv1vDsQbm"
 )
 
 // fakeAlbums is the catalog's album detail: a compilation with a guest track.
@@ -33,11 +33,11 @@ func (f *fakeAlbums) Detail(_ context.Context, id string) (catalog.Detail, error
 }
 
 func compilation() catalog.Detail {
-	d := catalog.Detail{MetadataOK: true, Released: "2025-10-03"}
+	d := catalog.Detail{MetadataOK: true, Released: "2025-10-03", Source: "spotify", SourceID: "4wa6GpTLHFzNzIg5k7vdrE",
+		CoverURL: "https://i.scdn.co/image/julemusik"}
 	d.Title, d.Artist, d.Type, d.SecondaryTypes = "Julemusik 2025", "Various Artists", "Album", []string{"Compilation"}
 	d.Tracks = catalog.TrackList{
-		Source:  catalog.SourceEdition,
-		Edition: &catalog.EditionInfo{ID: "9f0e1d2c-3b4a-4c5d-8e7f-000000000001", Date: "2025-10-03"},
+		Source: catalog.SourceAlbum,
 		Tracks: []catalog.Track{
 			{Disc: 1, Number: "1", Title: "Tinka", Artist: "Burhan G", Recording: recAirbag},
 			{Disc: 1, Number: "2", Title: "Unknown recording"}, // no recording: cannot be picked
@@ -86,12 +86,13 @@ func TestTracksFromAUserWaitForAnApproverThenGoToTheirWishlist(t *testing.T) {
 	if done.Result != string(catalog.RequestAdded) || done.Record.Target != "2" {
 		t.Errorf("approved = %+v", done)
 	}
-	// alice's wishlist (profile 2 by name), not anna's, with the album as MusicBrainz has it.
+	// alice's wishlist (profile 2 by name), not anna's, with the album as SoulSync's catalogue has it.
 	if len(ss.addedFor) != 1 || ss.addedFor[0] != 2 {
 		t.Fatalf("made for %v", ss.addedFor)
 	}
 	w := ss.wishes[0]
-	if w.Album != "Julemusik 2025" || w.AlbumArtist != "Various Artists" || w.ReleaseID != "9f0e1d2c-3b4a-4c5d-8e7f-000000000001" ||
+	if w.Album != "Julemusik 2025" || w.AlbumArtist != "Various Artists" || w.ReleaseID != "4wa6GpTLHFzNzIg5k7vdrE" || w.Source != "spotify" ||
+		w.Cover != "https://i.scdn.co/image/julemusik" || w.AlbumID != album1 ||
 		w.TrackTotal != 4 || len(w.SecondaryTypes) != 1 {
 		t.Errorf("wish = %+v", w)
 	}

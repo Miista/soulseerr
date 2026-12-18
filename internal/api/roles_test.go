@@ -152,12 +152,7 @@ func (f *fakeArtists) SearchArtists(_ context.Context, q string) ([]catalog.Arti
 	f.lastQ = q
 	return f.hits, f.err
 }
-func (f *fakeArtists) ArtistPhoto(_ context.Context, id string, size int) ([]byte, string, error) {
-	f.calls++
-	f.lastID, f.lastSize = id, size
-	return f.photo, "image/jpeg", f.err
-}
-func (f *fakeArtists) Artist(_ context.Context, id string) (catalog.ArtistPage, error) {
+func (f *fakeArtists) Artist(_ context.Context, id, name string) (catalog.ArtistPage, error) {
 	f.calls++
 	f.lastID = id
 	return f.page, f.err
@@ -229,12 +224,11 @@ var routes = []struct {
 	{"GET", "/api/search?q=radiohead", "", auth.User},
 	{"GET", "/api/album/" + id1, "", auth.User},
 	{"GET", "/api/library/owned?ids=" + id1, "", auth.User},
-	{"GET", "/api/cover/" + id1, "", auth.User},
+	{"GET", "/api/image?u=https%3A%2F%2Fi.scdn.co%2Fimage%2Fx", "", auth.User},
 	{"POST", "/api/album/" + id1 + "/request", requestBody, auth.User},
 	{"GET", "/api/requests", "", auth.User},
 	{"GET", "/api/artists?q=ed+sheeran", "", auth.User},
 	{"GET", "/api/artist/b8a7c51f-362c-4dcb-a259-bc6e0095f0a6", "", auth.User},
-	{"GET", "/api/artist/b8a7c51f-362c-4dcb-a259-bc6e0095f0a6/photo", "", auth.User},
 	{"POST", "/api/requests/1/approve", "", auth.Approver},
 	{"POST", "/api/requests/1/decline", `{"reason":"no"}`, auth.Approver},
 	{"DELETE", "/api/requests/1", "", auth.User},
@@ -297,7 +291,7 @@ func newRig(a Authenticator) *rig {
 
 // touched reports whether anything behind the handlers was reached.
 func (r *rig) touched() bool {
-	return r.cat.searchCalls+r.cat.detailCalls != 0 || r.requests.calls+r.requests.listCalls != 0 || r.artists.calls != 0 || r.covers.lastID != "" ||
+	return r.cat.searchCalls+r.cat.detailCalls != 0 || r.requests.calls+r.requests.listCalls != 0 || r.artists.calls != 0 || r.covers.calls != 0 ||
 		r.soul.reads+len(r.soul.patches)+len(r.soul.tests) != 0 ||
 		r.users.calls+r.users.reads != 0 || r.issues.issueCalls+r.issues.freshCalls != 0 || len(r.notifyA.patches)+len(r.notifyA.tests)+r.notifyA.reads != 0 || len(r.notifyU.views)+len(r.notifyU.saves)+len(r.notifyU.tests) != 0
 }

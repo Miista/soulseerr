@@ -20,8 +20,8 @@ import (
 
 	"github.com/Miista/soulseerr/internal/auth"
 	"github.com/Miista/soulseerr/internal/catalog"
-	"github.com/Miista/soulseerr/internal/coverart"
 	"github.com/Miista/soulseerr/internal/httplog"
+	"github.com/Miista/soulseerr/internal/imageproxy"
 	"github.com/Miista/soulseerr/internal/issues"
 	"github.com/Miista/soulseerr/internal/notify"
 	"github.com/Miista/soulseerr/internal/requests"
@@ -53,9 +53,10 @@ type Requests interface {
 	LastApproved(albumID string) (requests.Record, bool, error)
 }
 
-// CoverFetcher fetches an album's front cover at 250 or 500 pixels.
-type CoverFetcher interface {
-	Front(ctx context.Context, id string, size int) (data []byte, contentType string, err error)
+// Images fetches a cover or an artist's picture from the catalogues' image hosts
+// (and only from them).
+type Images interface {
+	Fetch(ctx context.Context, rawURL string) (data []byte, contentType string, err error)
 }
 
 // Authenticator says who a request is from and what they may do.
@@ -97,8 +98,7 @@ type NotifyUser interface {
 // request flow is the same whether an album was found by name or on an artist's page.
 type Artists interface {
 	SearchArtists(ctx context.Context, term string) ([]catalog.ArtistHit, error)
-	Artist(ctx context.Context, id string) (catalog.ArtistPage, error)
-	ArtistPhoto(ctx context.Context, id string, size int) (data []byte, contentType string, err error)
+	Artist(ctx context.Context, id, name string) (catalog.ArtistPage, error)
 }
 
 // Playlists is requesting a playlist by its link, handed to SoulSync on approval.
@@ -118,7 +118,7 @@ type Playlists interface {
 // Server holds the handlers' dependencies.
 type Server struct {
 	catalog  Catalog
-	covers   CoverFetcher
+	images   Images
 	auth     Authenticator
 	users    Users
 	requests Requests
@@ -225,8 +225,8 @@ func (s *Server) handleTestSoulSyncSettings(w http.ResponseWriter, r *http.Reque
 }
 
 // New returns a Server.
-func New(c Catalog, covers CoverFetcher, a Authenticator, u Users, rq Requests, is Issues, log zerolog.Logger) *Server {
-	return &Server{catalog: c, covers: covers, auth: a, users: u, requests: rq, issues: is, log: log}
+func New(c Catalog, images Images, a Authenticator, u Users, rq Requests, is Issues, log zerolog.Logger) *Server {
+	return &Server{catalog: c, images: images, auth: a, users: u, requests: rq, issues: is, log: log}
 }
 
 type principalKey struct{}
@@ -292,9 +292,8 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/requests/{id}/decline", s.guard(auth.Approver, s.handleDecline))
 	mux.HandleFunc("GET /api/artists", s.guard(auth.User, s.handleArtistSearch))
 	mux.HandleFunc("GET /api/artist/{id}", s.guard(auth.User, s.handleArtist))
-	mux.HandleFunc("GET /api/artist/{id}/photo", s.guard(auth.User, s.handleArtistPhoto))
 	mux.HandleFunc("DELETE /api/requests/{id}", s.guard(auth.User, s.handleDeleteRequest))
-	mux.HandleFunc("GET /api/cover/{id}", s.guard(auth.User, s.handleCover))
+	mux.HandleFunc("GET /api/image", s.guard(auth.User, s.handleImage))
 	mux.HandleFunc("GET /api/issues", s.guard(auth.Admin, s.handleIssues))
 	mux.HandleFunc("GET /api/soulsync", s.guard(auth.Admin, s.handleSoulSyncSettings))
 	mux.HandleFunc("POST /api/soulsync", s.guard(auth.Admin, s.handleSaveSoulSyncSettings))
@@ -389,47 +388,16 @@ func (s *Server) handleArtistSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"query": q, "artists": hits})
 }
 
-func (s *Server) handleArtistPhoto(w http.ResponseWriter, r *http.Request) {
-	if s.artists == nil {
-		http.NotFound(w, r)
-		return
-	}
-	size := catalog.PhotoFull
-	switch r.URL.Query().Get("size") {
-	case "", "480":
-	case "96":
-		size = catalog.PhotoThumb
-	default:
-		http.Error(w, "size must be 96 or 480", http.StatusBadRequest)
-		return
-	}
-	data, contentType, err := s.artists.ArtistPhoto(r.Context(), r.PathValue("id"), size)
-	switch {
-	case errors.Is(err, catalog.ErrInvalidID), errors.Is(err, coverart.ErrInvalid):
-		http.Error(w, "invalid artist id", http.StatusBadRequest)
-		return
-	case errors.Is(err, coverart.ErrNoCover):
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		http.Error(w, "no photo", http.StatusNotFound)
-		return
-	case err != nil:
-		if r.Context().Err() == nil {
-			s.log.Warn().Err(err).Msg("artist photo failed")
-		}
-		http.Error(w, "photo unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write(data)
-}
-
 func (s *Server) handleArtist(w http.ResponseWriter, r *http.Request) {
 	if s.artists == nil {
 		http.NotFound(w, r)
 		return
 	}
-	page, err := s.artists.Artist(r.Context(), r.PathValue("id"))
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if len(name) > 200 {
+		name = name[:200]
+	}
+	page, err := s.artists.Artist(r.Context(), r.PathValue("id"), name)
 	switch {
 	case errors.Is(err, catalog.ErrInvalidID):
 		http.Error(w, "invalid artist id", http.StatusBadRequest)
@@ -1084,36 +1052,31 @@ func (s *Server) handleSoulSyncProfiles(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, map[string]any{"enabled": true, "profiles": profiles, "matches": matches})
 }
 
-func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
-	size := 250
-	switch r.URL.Query().Get("size") {
-	case "", "250":
-	case "500":
-		size = 500
-	default:
-		http.Error(w, "size must be 250 or 500", http.StatusBadRequest)
+// handleImage serves a cover or an artist's picture from a catalogue's image
+// host, so the page never talks to a third party. Only the hosts imageproxy
+// allows are fetched; anything else is a 400 without a request being made.
+func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
+	raw := r.URL.Query().Get("u")
+	if !imageproxy.Allowed(raw) {
+		http.Error(w, "not an image address soulseerr fetches", http.StatusBadRequest)
 		return
 	}
-
-	data, contentType, err := s.covers.Front(r.Context(), r.PathValue("id"), size)
+	data, contentType, err := s.images.Fetch(r.Context(), raw)
 	switch {
-	case errors.Is(err, coverart.ErrInvalid):
-		http.Error(w, "invalid album id", http.StatusBadRequest)
-		return
-	case errors.Is(err, coverart.ErrNoCover):
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		http.Error(w, "no cover", http.StatusNotFound)
+	case errors.Is(err, imageproxy.ErrNotAllowed):
+		http.Error(w, "not an image address soulseerr fetches", http.StatusBadRequest)
 		return
 	case err != nil:
 		if r.Context().Err() == nil {
-			s.log.Warn().Err(err).Msg("cover fetch failed")
+			s.log.Warn().Err(err).Msg("image fetch failed")
 		}
-		http.Error(w, "cover unavailable", http.StatusServiceUnavailable)
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		http.Error(w, "image unavailable", http.StatusServiceUnavailable)
 		return
 	}
-
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(data)
 }
 

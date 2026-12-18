@@ -97,9 +97,13 @@ func (r Record) ReleaseGroup() string {
 		if r.Wish != nil {
 			return r.Wish.AlbumID
 		}
+		// tracks:<album>:<pick>, where the album may itself hold a colon
+		// (<source>:<id>): the pick is what follows the last one.
 		rest := strings.TrimPrefix(r.AlbumID, TracksPrefix)
-		id, _, _ := strings.Cut(rest, ":")
-		return id
+		if i := strings.LastIndex(rest, ":"); i >= 0 {
+			return rest[:i]
+		}
+		return rest
 	}
 	return r.AlbumID
 }

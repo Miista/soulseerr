@@ -3,78 +3,48 @@ package catalog
 import (
 	"context"
 	"errors"
-	"fmt"
-	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/Miista/soulseerr/internal/coverart"
-	"github.com/Miista/soulseerr/internal/lidarrmeta"
-	"github.com/Miista/soulseerr/internal/musicbrainz"
 	"github.com/Miista/soulseerr/internal/soulsync"
 )
 
-const (
-	id1 = "b1392450-e666-3926-a536-22c65f834433"
-	id2 = "59f47b29-50dd-4335-a81b-02297c790208"
-	id3 = "00000000-0000-0000-0000-000000000003"
-)
+// fakeSource is SoulSync's catalogue, answering from fixtures.
+type fakeSource struct {
+	search     soulsync.SearchResult
+	searchErr  error
+	searches   atomic.Int32
+	albums     map[string]soulsync.AlbumWithTracks // "source:id"
+	albumAsks  atomic.Int32
+	disco      soulsync.Discography
+	discoErr   error
+	discoAsked [3]string
+}
 
-func TestYear(t *testing.T) {
-	for in, want := range map[string]int{"1997": 1997, "1997-05-21": 1997, "2001-10": 2001, "": 0, "97": 0, "abcd": 0, "19x7": 0, "-199": 0} {
-		if got := year(in); got != want {
-			t.Errorf("year(%q) = %d, want %d", in, got, want)
-		}
+func (f *fakeSource) Search(_ context.Context, q string) (soulsync.SearchResult, error) {
+	f.searches.Add(1)
+	return f.search, f.searchErr
+}
+
+func (f *fakeSource) AlbumTracks(_ context.Context, source, id string) (soulsync.AlbumWithTracks, error) {
+	f.albumAsks.Add(1)
+	a, ok := f.albums[source+":"+id]
+	if !ok {
+		return soulsync.AlbumWithTracks{}, soulsync.ErrNotFound
 	}
+	return a, nil
 }
 
-// --- fakes ---
-
-type fakeSearch struct {
-	hits    []musicbrainz.Hit
-	artists []musicbrainz.ArtistHit
-	total   int // total matches; defaults to len(hits)
-	err     error
-	limit   int
-	offset  int
-	calls   int
+func (f *fakeSource) Discography(_ context.Context, source, id, name string) (soulsync.Discography, error) {
+	f.discoAsked = [3]string{source, id, name}
+	return f.disco, f.discoErr
 }
 
-func (f *fakeSearch) Search(_ context.Context, _ string, limit, offset int) (musicbrainz.Page, error) {
-	f.calls++
-	f.limit, f.offset = limit, offset
-	total := f.total
-	if total == 0 {
-		total = len(f.hits)
-	}
-	return musicbrainz.Page{Hits: f.hits, Total: total}, f.err
-}
-
-func (f *fakeSearch) SearchArtists(context.Context, string, int) ([]musicbrainz.ArtistHit, error) {
-	f.calls++
-	return f.artists, f.err
-}
-
-type fakeMeta struct {
-	album  lidarrmeta.Album
-	artist lidarrmeta.Artist
-	err    error
-	calls  int
-}
-
-func (f *fakeMeta) Album(context.Context, string) (lidarrmeta.Album, error) {
-	f.calls++
-	return f.album, f.err
-}
-
-func (f *fakeMeta) Artist(context.Context, string) (lidarrmeta.Artist, error) {
-	f.calls++
-	return f.artist, f.err
-}
-
-// fakeLib is SoulSync's library check: what is owned, by "name|artist".
+// fakeLib is SoulSync's library check: what is owned and wished, by "name|artist".
 type fakeLib struct {
 	owned       map[string]bool
-	wished      map[string]bool // on the viewer's wishlist, by "name|artist"
+	wished      map[string]bool
 	err         error
 	calls       int
 	albumsAsked []soulsync.Named
@@ -98,489 +68,238 @@ func (f *fakeLib) LibraryCheck(_ context.Context, albums, tracks []soulsync.Name
 	return a, t, nil
 }
 
-func hit(id, title string) musicbrainz.Hit {
-	return musicbrainz.Hit{ID: id, Title: title, Artist: "Radiohead", ArtistID: "artist-1", Type: "Album", SecondaryTypes: []string{}, FirstReleaseDate: "1997-05-21"}
+func tr(id, name string, disc, n int, artists ...string) soulsync.CatalogTrack {
+	var as []soulsync.CatalogArtistRef
+	for _, a := range artists {
+		as = append(as, soulsync.CatalogArtistRef{Name: a})
+	}
+	return soulsync.CatalogTrack{ID: id, Name: name, Disc: disc, Number: n, DurationMs: 60000, Artists: as}
 }
 
-// --- search ---
-
-func TestSearchMapsHitsAndLeavesTheLibraryToOwned(t *testing.T) {
-	fs := &fakeSearch{hits: []musicbrainz.Hit{hit(id1, "OK Computer"), hit(id2, "Kid A")}}
-	lib := &fakeLib{owned: map[string]bool{"OK Computer|Radiohead": true}}
-	res, err := New(fs, &fakeMeta{}, lib).Search(context.Background(), "x", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A name match on the album says nothing about its tracks, so no chip here:
-	// the page asks Owned once the results show.
-	if !res.LibraryOK || len(res.Albums) != 2 || res.Albums[0].Status != StatusNone || lib.calls != 0 {
-		t.Fatalf("got %+v, %d library calls", res, lib.calls)
-	}
-	if res, _ := New(fs, &fakeMeta{}, nil).Search(context.Background(), "x", 0); res.LibraryOK {
-		t.Error("without SoulSync the library is not there to ask")
-	}
-	a := res.Albums[0]
-	if a.ID != id1 || a.Artist != "Radiohead" || a.Year != 1997 || a.Type != "Album" || a.Cover != "/api/cover/"+id1 {
-		t.Errorf("fields not mapped: %+v", a)
-	}
-	if fs.limit != PageSize || fs.offset != 0 {
-		t.Errorf("search asked for limit=%d offset=%d, want %d and 0", fs.limit, fs.offset, PageSize)
-	}
-}
-
-// metaByID answers each album with its own title and tracks.
-type metaByID map[string]lidarrmeta.Album
-
-func (m metaByID) Album(_ context.Context, id string) (lidarrmeta.Album, error) {
-	a, ok := m[id]
-	if !ok {
-		return lidarrmeta.Album{}, lidarrmeta.ErrNotFound
-	}
-	return a, nil
-}
-func (m metaByID) Artist(context.Context, string) (lidarrmeta.Artist, error) {
-	return lidarrmeta.Artist{}, lidarrmeta.ErrNotFound
-}
-
-func TestOwnedCountsEachAlbumsTracksInOneQuestion(t *testing.T) {
-	kidA := okcMeta()
-	kidA.Title = "Kid A"
-	kidA.Editions = []lidarrmeta.Edition{{ID: "k", Tracks: []lidarrmeta.Track{
-		{Disc: 1, Position: 1, Title: "Everything in Its Right Place", Artist: "Radiohead"},
-		{Disc: 1, Position: 2, Title: "Kid A", Artist: "Radiohead"},
-	}}}
-	bare := okcMeta()
-	bare.Title, bare.Editions = "No List", nil
-	meta := metaByID{id1: okcMeta(), id2: kidA, id3: bare}
-	lib := &fakeLib{owned: map[string]bool{
-		"OK Computer|Radiohead": true, "Airbag|Radiohead": true, // the album's name, and one of its two tracks
-		"Everything in Its Right Place|Radiohead": true, "Kid A|Radiohead": true, // every track
-		"No List|Radiohead": true, // no track list: the album's own answer
-	}}
-	got, ok := New(&fakeSearch{}, meta, lib).Owned(context.Background(),
-		[]string{id1, id2, id3, id1, "not-an-id", "11111111-1111-4111-8111-999999999999"})
-	if !ok || lib.calls != 1 {
-		t.Fatalf("ok=%v, %d library calls: one question for everything", ok, lib.calls)
-	}
-	want := map[string]Ownership{
-		id1: {Have: 1, Total: 2},
-		id2: {Have: 2, Total: 2, Complete: true},
-		id3: {Complete: true},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("got %+v: an unknown album, a bad ID and a repeat are left out", got)
-	}
-	for id, w := range want {
-		if got[id] != w {
-			t.Errorf("%s: %+v, want %+v", id, got[id], w)
-		}
-	}
-}
-
-func TestOwnedWithoutALibraryIsNoAnswer(t *testing.T) {
-	meta := metaByID{id1: okcMeta()}
-	for name, lib := range map[string]Library{
-		"the check fails": &fakeLib{err: errors.New("boom")},
-		"no SoulSync":     nil,
-	} {
-		if got, ok := New(&fakeSearch{}, meta, lib).Owned(context.Background(), []string{id1}); ok || len(got) != 0 {
-			t.Errorf("%s: %+v, %v", name, got, ok)
-		}
-	}
-	ids := make([]string, MaxOwned+10)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("11111111-1111-4111-8111-%012d", i)
-	}
-	lib := &fakeLib{}
-	New(&fakeSearch{}, metaByID{}, lib).Owned(context.Background(), ids)
-	if lib.calls != 0 {
-		t.Error("albums the metadata service does not know need no question")
-	}
-}
-
-func TestSearchFailsWhenMusicBrainzFails(t *testing.T) {
-	boom := errors.New("boom")
-	if _, err := New(&fakeSearch{err: boom}, &fakeMeta{}, &fakeLib{}).Search(context.Background(), "x", 0); !errors.Is(err, boom) {
-		t.Errorf("err = %v, want boom", err)
-	}
-}
-
-func TestSearchPaging(t *testing.T) {
-	page := func(n int) []musicbrainz.Hit {
-		out := make([]musicbrainz.Hit, n)
-		for i := range out {
-			out[i] = hit(id3, "x")
-		}
-		return out
-	}
-	cases := []struct {
-		name     string
-		offset   int
-		got      int
-		total    int
-		wantMore bool
-	}{
-		{"first page of many", 0, PageSize, 60, true},
-		{"middle page", PageSize, PageSize, 60, true},
-		{"last page exactly full", 2 * PageSize, PageSize, 3 * PageSize, false},
-		{"last page partly full", 48, 12, 60, false},
-		{"a single page", 0, 5, 5, false},
-		{"no results", 0, 0, 0, false},
-		{"an empty page never offers more", 24, 0, 60, false},
-		{"the page cap stops the button", MaxOffset, PageSize, 5000, false},
-		{"one page before the cap still offers more", MaxOffset - PageSize, PageSize, 5000, true},
-	}
-	for _, c := range cases {
-		fs := &fakeSearch{hits: page(c.got), total: c.total}
-		res, err := New(fs, &fakeMeta{}, &fakeLib{}).Search(context.Background(), "x", c.offset)
-		if err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		if res.HasMore != c.wantMore {
-			t.Errorf("%s: HasMore = %v, want %v", c.name, res.HasMore, c.wantMore)
-		}
-		if fs.offset != c.offset {
-			t.Errorf("%s: asked MusicBrainz for offset %d, want %d", c.name, fs.offset, c.offset)
-		}
-	}
-}
-
-func TestSearchRejectsOffsetsOutsideTheCap(t *testing.T) {
-	fs := &fakeSearch{}
-	c := New(fs, &fakeMeta{}, &fakeLib{})
-	for _, off := range []int{-1, -24, MaxOffset + 1, MaxOffset + PageSize, 1 << 30} {
-		if _, err := c.Search(context.Background(), "x", off); !errors.Is(err, ErrInvalidOffset) {
-			t.Errorf("offset %d: err = %v, want ErrInvalidOffset", off, err)
-		}
-	}
-	if fs.calls != 0 {
-		t.Errorf("rejected offsets reached MusicBrainz %d times", fs.calls)
-	}
-	if _, err := c.Search(context.Background(), "x", MaxOffset); err != nil {
-		t.Errorf("the last allowed offset was rejected: %v", err)
-	}
-}
-
-// --- detail ---
-
-func okcMeta() lidarrmeta.Album {
-	tr := func(n int, title string) lidarrmeta.Track {
-		return lidarrmeta.Track{Disc: 1, Number: string(rune('0' + n)), Position: n, Title: title, DurationMs: 1000 * n,
-			Recording: "rec-" + title, Artist: "Radiohead"}
-	}
-	return lidarrmeta.Album{
-		ID: id1, Title: "OK Computer", Artist: "Radiohead", ArtistID: "artist-1", Type: "Album", SecondaryTypes: []string{},
-		ReleaseDate: "1997-05-21", Genres: []string{"Rock"}, RatingValue: 9.1, RatingVotes: 89,
-		Editions: []lidarrmeta.Edition{
-			{ID: "e1", Date: "1997-06-16", Country: "GB", Label: "Parlophone", Format: "CD", Tracks: []lidarrmeta.Track{tr(1, "Airbag"), tr(2, "Paranoid Android")}},
-			{ID: "e2", Date: "1998", Tracks: []lidarrmeta.Track{tr(1, "Airbag"), tr(2, "Paranoid Android")}},
-			{ID: "e3", Date: "2017", Tracks: []lidarrmeta.Track{tr(1, "a"), tr(2, "b"), tr(3, "c")}},
+// ternetNinja is SoulSync's answer for the Ternet Ninja soundtrack on Spotify.
+func ternetNinja() soulsync.AlbumWithTracks {
+	return soulsync.AlbumWithTracks{
+		Album: soulsync.CatalogAlbum{
+			Source: "spotify", ID: "0BIqGyO8QPN16XKQ1e9eD2", Name: "Ternet Ninja (Soundtrack)", Artist: "Anders Matthesen",
+			ArtistID: "7ywx4levGzk6v90WXQToXe", Type: "ep", ReleaseDate: "2018-12-25", TotalTracks: 2,
+			Image: "https://i.scdn.co/image/ab67616d0000b2733d920db4270c928178553fb5", Label: "Kontra Agency",
+			URL: "https://open.spotify.com/album/0BIqGyO8QPN16XKQ1e9eD2",
+		},
+		Tracks: []soulsync.CatalogTrack{
+			tr("3mDgtSrLgSoBgn82UekNro", "Jessicas sang (Ternet Ninja)", 1, 1, "Anders Matthesen"),
+			tr("6bFFeg23rxLfd5eQmR97hB", "Pesto (Ternet Ninja)", 1, 2, "Anders Matthesen", "Jack Oliver"),
 		},
 	}
 }
 
-func TestDetailUsesAnEditionsTracksAndMarksWhatIsOwned(t *testing.T) {
-	lib := &fakeLib{owned: map[string]bool{"Airbag|Radiohead": true}}
-	d, err := New(&fakeSearch{}, &fakeMeta{album: okcMeta()}, lib).Detail(context.Background(), id1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !d.MetadataOK || !d.LibraryOK || d.Title != "OK Computer" || d.Artist != "Radiohead" || d.Year != 1997 || d.Released != "1997-05-21" {
-		t.Errorf("descriptive fields wrong: %+v", d)
-	}
-	if d.Rating == nil || d.Rating.Value != 9.1 || d.Rating.Votes != 89 || len(d.Genres) != 1 {
-		t.Errorf("rating or genres wrong: %+v", d)
-	}
-	if d.MusicBrainzURL != "https://musicbrainz.org/release-group/"+id1 || d.Cover != "/api/cover/"+id1 {
-		t.Errorf("links wrong: %q %q", d.MusicBrainzURL, d.Cover)
-	}
-	tl := d.Tracks
-	if tl.Source != SourceEdition || len(tl.Tracks) != 2 || tl.Edition == nil || tl.Edition.ID != "e1" || tl.Edition.EditionsTotal != 3 || tl.Edition.Date != "1997-06-16" {
-		t.Fatalf("track list should come from the most common, earliest edition: %+v", tl)
-	}
-	if h := tl.Tracks; h[0].HasFile == nil || !*h[0].HasFile || h[1].HasFile == nil || *h[1].HasFile {
-		t.Errorf("file state wrong: %+v", h)
-	}
-	if tl.Tracks[0].Recording != "rec-Airbag" || tl.Tracks[0].Artist != "" {
-		t.Errorf("a track keeps its recording, and an artist only when it is not the album's: %+v", tl.Tracks[0])
-	}
-	// One of two tracks: in the library in part, so still something to ask for.
-	if d.Status != StatusNone || d.Library == nil || d.Library.TracksHave != 1 || d.Library.TracksTotal != 2 {
-		t.Errorf("status %q, library %+v", d.Status, d.Library)
-	}
-	if lib.calls != 1 || len(lib.albumsAsked) != 1 || lib.albumsAsked[0] != (soulsync.Named{Name: "OK Computer", Artist: "Radiohead"}) {
-		t.Errorf("one question for the album and its tracks: %d calls, %+v", lib.calls, lib.albumsAsked)
+// doubleDisc is a two-disc album whose tracks come out of order.
+func doubleDisc() soulsync.AlbumWithTracks {
+	return soulsync.AlbumWithTracks{
+		Album: soulsync.CatalogAlbum{Source: "itunes", ID: "1097861387", Name: "Mellon Collie", Artist: "The Smashing Pumpkins", Type: "album", ReleaseDate: "1995-10-23"},
+		Tracks: []soulsync.CatalogTrack{
+			tr("2001", "Tonight, Tonight", 2, 1, "The Smashing Pumpkins"),
+			tr("1002", "Tonight, Tonight", 1, 2, "The Smashing Pumpkins"),
+			tr("1001", "Mellon Collie and the Infinite Sadness", 1, 1, "The Smashing Pumpkins"),
+		},
 	}
 }
 
-func TestAnAlbumIsAvailableOnlyWhenEveryTrackIs(t *testing.T) {
-	for name, tc := range map[string]struct {
-		owned map[string]bool
-		want  Status
-	}{
-		"every track":                    {map[string]bool{"Airbag|Radiohead": true, "Paranoid Android|Radiohead": true}, StatusAvailable},
-		"the album's name but one track": {map[string]bool{"OK Computer|Radiohead": true, "Airbag|Radiohead": true}, StatusNone},
-		"nothing":                        {map[string]bool{}, StatusNone},
+func rig() (*Catalog, *fakeSource, *fakeLib) {
+	src := &fakeSource{albums: map[string]soulsync.AlbumWithTracks{
+		"spotify:0BIqGyO8QPN16XKQ1e9eD2": ternetNinja(),
+		"itunes:1097861387":              doubleDisc(),
+	}}
+	lib := &fakeLib{owned: map[string]bool{}, wished: map[string]bool{}}
+	return New(src, lib), src, lib
+}
+
+func TestIDs(t *testing.T) {
+	for id, want := range map[string]bool{
+		"spotify:0BIqGyO8QPN16XKQ1e9eD2":       true,
+		"itunes:1615058967":                    true,
+		"deezer:304074527":                     true,
+		"musicbrainz:abc":                      false,
+		"spotify:":                             false,
+		"spotify:abc/../x":                     false,
+		"spotify:abc:def":                      false,
+		"b1392450-e666-3926-a536-22c65f834433": false, // a MusicBrainz release group: not openable any more
+		"":                                     false,
 	} {
-		d, _ := New(&fakeSearch{}, &fakeMeta{album: okcMeta()}, &fakeLib{owned: tc.owned}).Detail(context.Background(), id1)
-		if d.Status != tc.want {
-			t.Errorf("%s: status %q, want %q", name, d.Status, tc.want)
+		if ValidID(id) != want {
+			t.Errorf("ValidID(%q) != %v", id, want)
 		}
 	}
-	// Without a track list the album's own answer is all there is.
-	m := okcMeta()
-	m.Editions = nil
-	d, _ := New(&fakeSearch{}, &fakeMeta{album: m}, &fakeLib{owned: map[string]bool{"OK Computer|Radiohead": true}}).Detail(context.Background(), id1)
-	if d.Status != StatusAvailable {
-		t.Errorf("no track list: status %q", d.Status)
+	if s, raw, ok := SplitID("itunes:123"); !ok || s != "itunes" || raw != "123" {
+		t.Errorf("SplitID: %q %q %v", s, raw, ok)
 	}
 }
 
-func TestACompilationsTracksAreAskedAboutUnderTheirOwnArtist(t *testing.T) {
-	m := okcMeta()
-	m.Title, m.Artist = "Julemusik 2021", "Various Artists"
-	m.Editions = []lidarrmeta.Edition{{ID: "r", Tracks: []lidarrmeta.Track{
-		{Disc: 1, Position: 1, Title: "Tinka", Artist: "Burhan G", Recording: "r1"},
-		{Disc: 1, Position: 2, Title: "Untitled", Artist: "Various Artists", Recording: "r2"},
-	}}}
-	lib := &fakeLib{owned: map[string]bool{"Tinka|Burhan G": true}}
-	d, _ := New(&fakeSearch{}, &fakeMeta{album: m}, lib).Detail(context.Background(), id1)
-	if got := lib.tracksAsked; len(got) != 2 || got[0].Artist != "Burhan G" || got[1].Artist != "Various Artists" {
-		t.Errorf("asked %+v", got)
+func TestSearchShowsSoulSyncsAlbumsAndSharesOneSearchWithTheArtists(t *testing.T) {
+	c, src, _ := rig()
+	src.search = soulsync.SearchResult{
+		Source: "spotify",
+		Albums: []soulsync.CatalogAlbum{
+			{Source: "itunes", ID: "1615058967", Name: "Ternet Ninja (Soundtrack)", Artist: "Anders Matthesen", Type: "album", ReleaseDate: "2018-12-25", Image: "https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg"},
+			{Source: "spotify", ID: "0XMKs0tlroeioNAR4l0g1a", Name: "Ternet Tema", Artist: "Anders Matthesen", ArtistID: "7ywx4levGzk6v90WXQToXe", Type: "single", Image: "https://evil.example/x.jpg"},
+			{Source: "deezer", ID: "1", Name: "Julemusik 2021", Artist: "Various Artists", Type: "compilation"},
+		},
+		Artists: []soulsync.CatalogArtist{{Source: "spotify", ID: "7lfNtC2f8xbSmyDT5WAOFH", Name: "Magnus Millang", Image: "https://i.scdn.co/image/a"}},
 	}
-	if !*d.Tracks.Tracks[0].HasFile || d.Tracks.Tracks[0].Artist != "Burhan G" {
-		t.Errorf("track = %+v", d.Tracks.Tracks[0])
-	}
-}
-
-func TestDetailMarksWhatIsOnTheViewersWishlist(t *testing.T) {
-	// Airbag is owned (and wished: owning wins); the second track is only wished.
-	lib := &fakeLib{owned: map[string]bool{"Airbag|Radiohead": true}, wished: map[string]bool{"Airbag|Radiohead": true}}
-	d, err := New(&fakeSearch{}, &fakeMeta{album: okcMeta()}, lib).Detail(context.Background(), id1)
+	res, err := c.Search(context.Background(), "ternet ninja", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second := d.Tracks.Tracks[1]
-	lib.wished[second.Title+"|Radiohead"] = true
-	d, _ = New(&fakeSearch{}, &fakeMeta{album: okcMeta()}, lib).Detail(context.Background(), id1)
-	if h := d.Tracks.Tracks; h[0].Wished || !h[1].Wished || *h[1].HasFile {
-		t.Errorf("wished marks wrong: %+v", h)
+	a := res.Albums
+	if len(a) != 3 || a[0].ID != "itunes:1615058967" || a[0].Year != 2018 || a[0].Type != "Album" || !strings.HasPrefix(a[0].Cover, "/api/image?u=") {
+		t.Fatalf("albums %+v", a)
 	}
-	// Wished is not owned: the album is still not complete.
-	if d.Status != StatusNone || d.Library.TracksHave != 1 {
-		t.Errorf("status %q, library %+v", d.Status, d.Library)
+	if a[1].Type != "Single" || a[1].ArtistID != "spotify:7ywx4levGzk6v90WXQToXe" || a[1].Cover != "" {
+		t.Errorf("a single, with its artist, and no cover from a host soulseerr does not fetch: %+v", a[1])
 	}
-}
-
-func TestDetailKeepsWorkingWhenASourceIsDown(t *testing.T) {
-	t.Run("metadata service down", func(t *testing.T) {
-		lib := &fakeLib{}
-		d, err := New(&fakeSearch{}, &fakeMeta{err: errors.New("boom")}, lib).Detail(context.Background(), id1)
-		if err != nil || d.MetadataOK || d.LibraryOK || len(d.Tracks.Tracks) != 0 || d.Tracks.Source != SourceNone || d.MusicBrainzURL == "" {
-			t.Errorf("got %+v, %v", d, err)
-		}
-	})
-	t.Run("library down: no status, tracks still show", func(t *testing.T) {
-		d, err := New(&fakeSearch{}, &fakeMeta{album: okcMeta()}, &fakeLib{err: errors.New("boom")}).Detail(context.Background(), id1)
-		if err != nil || !d.MetadataOK || d.LibraryOK || d.Status != StatusNone || d.Library != nil || len(d.Tracks.Tracks) != 2 || d.Tracks.Tracks[0].HasFile != nil {
-			t.Errorf("got %+v, %v", d, err)
-		}
-	})
-}
-
-func TestDetailWithoutVotesHasNoRating(t *testing.T) {
-	m := okcMeta()
-	m.RatingValue, m.RatingVotes = 0, 0
-	m.Genres = nil
-	d, _ := New(&fakeSearch{}, &fakeMeta{album: m}, &fakeLib{}).Detail(context.Background(), id1)
-	if d.Rating != nil || d.Genres == nil {
-		t.Errorf("an unrated album must have no rating and genres must be [] not null: %+v", d)
+	if a[2].Type != "Album" || len(a[2].SecondaryTypes) != 1 || a[2].SecondaryTypes[0] != "Compilation" {
+		t.Errorf("a compilation: %+v", a[2])
+	}
+	if !res.LibraryOK || res.HasMore {
+		t.Errorf("library ok, one page: %+v", res)
+	}
+	hits, err := c.SearchArtists(context.Background(), "Ternet Ninja ")
+	if err != nil || len(hits) != 1 || hits[0].ID != "spotify:7lfNtC2f8xbSmyDT5WAOFH" || hits[0].Photo == "" {
+		t.Errorf("artists %+v, %v", hits, err)
+	}
+	if n := src.searches.Load(); n != 1 {
+		t.Errorf("albums and artists of one query should share one search: %d", n)
+	}
+	if _, err := c.Search(context.Background(), "x", 24); !errors.Is(err, ErrInvalidOffset) {
+		t.Errorf("one page only: %v", err)
 	}
 }
 
-func TestDetailRejectsInvalidIDsWithoutCallingAnyone(t *testing.T) {
-	meta, lib := &fakeMeta{}, &fakeLib{}
-	c := New(&fakeSearch{}, meta, lib)
-	for _, id := range []string{"", "nope", "../../x", id1 + "/../x", id1 + "?x=1", "B1392450-E666-3926-A536-22C65F834433"} {
-		if _, err := c.Detail(context.Background(), id); !errors.Is(err, ErrInvalidID) {
-			t.Errorf("Detail(%q): err = %v, want ErrInvalidID", id, err)
-		}
+func TestAFailedSearchIsNotRemembered(t *testing.T) {
+	c, src, _ := rig()
+	src.searchErr = soulsync.ErrUnavailable
+	if _, err := c.Search(context.Background(), "x", 0); err == nil {
+		t.Fatal("want an error")
 	}
-	if meta.calls != 0 || lib.calls != 0 {
-		t.Errorf("invalid IDs reached the sources: meta=%d lib=%d", meta.calls, lib.calls)
+	src.searchErr = nil
+	if _, err := c.Search(context.Background(), "x", 0); err != nil {
+		t.Errorf("asked again: %v", err)
 	}
-}
-
-func TestEditionTracksAreNumberedByPositionNotByVinylNumbering(t *testing.T) {
-	m := okcMeta()
-	m.Editions = []lidarrmeta.Edition{{ID: "tape", Date: "1997", Tracks: []lidarrmeta.Track{
-		{Disc: 1, Number: "A1", Position: 1, Title: "Airbag"},
-		{Disc: 1, Number: "B1", Position: 2, Title: "Paranoid Android"},
-	}}}
-	d, _ := New(&fakeSearch{}, &fakeMeta{album: m}, &fakeLib{}).Detail(context.Background(), id1)
-	if got := d.Tracks.Tracks; len(got) != 2 || got[0].Number != "1" || got[1].Number != "2" {
-		t.Errorf("tracks should be numbered 1, 2, not A1, B1: %+v", got)
+	if src.searches.Load() != 2 {
+		t.Errorf("searches %d", src.searches.Load())
 	}
 }
 
-// --- artists ---
-
-func TestSearchArtistsKeepsTheStrongMatchesOnly(t *testing.T) {
-	fs := &fakeSearch{artists: []musicbrainz.ArtistHit{
-		{ID: "a1", Name: "Ed Sheeran", Type: "Person", Disambiguation: "UK singer", Country: "GB", Score: 100},
-		{ID: "a2", Name: "Ed Sheeran", Score: 50},
-		{ID: "a3", Name: "Eddie", Score: 49},
-	}}
-	got, err := New(fs, &fakeMeta{}, &fakeLib{}).SearchArtists(context.Background(), "ed sheeran")
-	if err != nil || len(got) != 2 || got[0].ID != "a1" || got[0].Name != "Ed Sheeran" || got[0].Disambiguation != "UK singer" || got[1].ID != "a2" {
-		t.Errorf("got %+v, %v", got, err)
-	}
-	if _, err := New(&fakeSearch{err: errors.New("down")}, &fakeMeta{}, &fakeLib{}).SearchArtists(context.Background(), "x"); err == nil {
-		t.Error("a failing search must be an error")
-	}
-}
-
-const edSheeran = "b8a7c51f-362c-4dcb-a259-bc6e0095f0a6"
-
-func artistMeta() lidarrmeta.Artist {
-	return lidarrmeta.Artist{ID: edSheeran, Name: "Ed Sheeran", Type: "Person", Albums: []lidarrmeta.ArtistAlbum{
-		{ID: id1, Title: "÷", Type: "Album", SecondaryTypes: []string{}, ReleaseDate: "2017-03-03"},
-		{ID: id2, Title: "×", Type: "Album", SecondaryTypes: []string{}, ReleaseDate: "2014-06-20"},
-		{ID: id3, Title: "Live at Wembley", Type: "Album", SecondaryTypes: []string{"Live"}, ReleaseDate: "2019-01-01"},
-		{ID: "11111111-1111-4111-8111-111111111111", Title: "Sing", Type: "Single", SecondaryTypes: []string{}, ReleaseDate: "2014-04-07"},
-		{ID: "11111111-1111-4111-8111-111111111112", Title: "Undated EP", Type: "EP", SecondaryTypes: []string{}},
-		{ID: "11111111-1111-4111-8111-111111111113", Title: "A Broadcast", Type: "Broadcast", SecondaryTypes: []string{}, ReleaseDate: "2012-01-01"},
-	}}
-}
-
-func TestArtistListsTheirAlbumsNewestFirstInGroups(t *testing.T) {
-	lib := &fakeLib{owned: map[string]bool{"÷|Ed Sheeran": true}}
-	page, err := New(&fakeSearch{}, &fakeMeta{artist: artistMeta()}, lib).Artist(context.Background(), edSheeran)
+func TestDetailIsTheAlbumAsSoulSyncHasItWithEveryTrackMarked(t *testing.T) {
+	c, _, lib := rig()
+	lib.owned["Jessicas sang (Ternet Ninja)|Anders Matthesen"] = true
+	lib.wished["Pesto (Ternet Ninja)|Anders Matthesen"] = true
+	d, err := c.Detail(context.Background(), "spotify:0BIqGyO8QPN16XKQ1e9eD2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.Name != "Ed Sheeran" || !page.LibraryOK || len(page.Albums) != 6 {
-		t.Fatalf("page: %+v", page)
+	if !d.MetadataOK || d.Title != "Ternet Ninja (Soundtrack)" || d.Type != "EP" || d.Released != "2018-12-25" || d.Label != "Kontra Agency" ||
+		d.SourceName != "Spotify" || d.SourceURL == "" || d.ArtistID != "spotify:7ywx4levGzk6v90WXQToXe" || d.Cover == "" {
+		t.Errorf("detail %+v", d)
 	}
-	var order []string
-	for _, a := range page.Albums {
-		order = append(order, a.Title)
+	if d.Source != "spotify" || d.SourceID != "0BIqGyO8QPN16XKQ1e9eD2" || !strings.HasPrefix(d.CoverURL, "https://i.scdn.co/") {
+		t.Errorf("what a request names: %q %q %q", d.Source, d.SourceID, d.CoverURL)
 	}
-	if want := []string{"Live at Wembley", "÷", "×", "Sing", "A Broadcast", "Undated EP"}; !reflect.DeepEqual(order, want) {
-		t.Errorf("order %v, want newest first with the undated last: %v", order, want)
+	h := d.Tracks.Tracks
+	if len(h) != 2 || h[0].Recording != "3mDgtSrLgSoBgn82UekNro" || h[0].Artist != "" || h[1].Artist != "Anders Matthesen, Jack Oliver" {
+		t.Fatalf("tracks %+v", h)
 	}
-	byTitle := map[string]Album{}
-	for _, a := range page.Albums {
-		byTitle[a.Title] = a
+	if !*h[0].HasFile || *h[1].HasFile || !h[1].Wished || h[0].Wished {
+		t.Errorf("marks %+v", h)
 	}
-	for title, want := range map[string]string{"÷": "albums", "×": "albums", "Live at Wembley": "more", "Sing": "singles", "Undated EP": "eps", "A Broadcast": "more"} {
-		if byTitle[title].Group != want {
-			t.Errorf("%s is in %q, want %q", title, byTitle[title].Group, want)
-		}
+	// A guest's track is asked about under its main artist.
+	if lib.tracksAsked[1] != (soulsync.Named{Name: "Pesto (Ternet Ninja)", Artist: "Anders Matthesen"}) {
+		t.Errorf("asked %+v", lib.tracksAsked)
 	}
-	// What is owned is the page's to ask (Owned), as for a search.
-	if byTitle["÷"].Status != StatusNone || lib.calls != 0 {
-		t.Errorf("status %q, %d library calls", byTitle["÷"].Status, lib.calls)
+	if d.Status != StatusNone || d.Library.TracksHave != 1 || d.Library.TracksTotal != 2 {
+		t.Errorf("status %q library %+v", d.Status, d.Library)
+	}
+	lib.owned["Pesto (Ternet Ninja)|Anders Matthesen"] = true
+	if d, _ := c.Detail(context.Background(), "spotify:0BIqGyO8QPN16XKQ1e9eD2"); d.Status != StatusAvailable {
+		t.Errorf("every track owned: %q", d.Status)
 	}
 }
 
-func TestArtistErrors(t *testing.T) {
-	if _, err := New(&fakeSearch{}, &fakeMeta{}, &fakeLib{}).Artist(context.Background(), "../x"); !errors.Is(err, ErrInvalidID) {
-		t.Errorf("invalid id: %v", err)
+func TestDetailOrdersDiscsAndTracks(t *testing.T) {
+	c, _, _ := rig()
+	d, _ := c.Detail(context.Background(), "itunes:1097861387")
+	var got []string
+	for _, t := range d.Tracks.Tracks {
+		got = append(got, t.Recording)
 	}
-	if _, err := New(&fakeSearch{}, &fakeMeta{err: lidarrmeta.ErrNotFound}, &fakeLib{}).Artist(context.Background(), edSheeran); !errors.Is(err, ErrNotInMetadata) {
+	if strings.Join(got, ",") != "1001,1002,2001" || d.SourceName != "Apple Music" {
+		t.Errorf("order %v, source %q", got, d.SourceName)
+	}
+}
+
+func TestDetailOfAnUnknownOrInvalidAlbum(t *testing.T) {
+	c, _, _ := rig()
+	if _, err := c.Detail(context.Background(), "b1392450-e666-3926-a536-22c65f834433"); !errors.Is(err, ErrInvalidID) {
+		t.Errorf("a MusicBrainz ID: %v", err)
+	}
+	d, err := c.Detail(context.Background(), "deezer:999")
+	if err != nil || d.MetadataOK || len(d.Tracks.Tracks) != 0 || d.Genres == nil {
+		t.Errorf("unknown: %+v, %v", d, err)
+	}
+}
+
+func TestOwnedCountsTracksAndCachesTrackLists(t *testing.T) {
+	c, src, lib := rig()
+	lib.owned["Jessicas sang (Ternet Ninja)|Anders Matthesen"] = true
+	lib.owned["Pesto (Ternet Ninja)|Anders Matthesen"] = true
+	ids := []string{"spotify:0BIqGyO8QPN16XKQ1e9eD2", "itunes:1097861387", "deezer:404", "not-an-id"}
+	got, ok := c.Owned(context.Background(), ids)
+	if !ok || got["spotify:0BIqGyO8QPN16XKQ1e9eD2"] != (Ownership{Have: 2, Total: 2, Complete: true}) ||
+		got["itunes:1097861387"] != (Ownership{Have: 0, Total: 3}) || len(got) != 2 {
+		t.Errorf("owned %+v", got)
+	}
+	before := src.albumAsks.Load()
+	c.Owned(context.Background(), ids[:2])
+	if src.albumAsks.Load() != before {
+		t.Error("track lists should come from the cache the second time")
+	}
+	lib.err = errors.New("down")
+	if got, ok := c.Owned(context.Background(), ids[:1]); ok || len(got) != 0 {
+		t.Errorf("library down: %v %v", got, ok)
+	}
+}
+
+func TestArtistPageGroupsReleasesNewestFirst(t *testing.T) {
+	c, src, _ := rig()
+	src.disco = soulsync.Discography{
+		Source: "spotify", Image: "https://i.scdn.co/image/artist",
+		Albums: []soulsync.CatalogAlbum{
+			{Source: "spotify", ID: "a1", Name: "Old", Type: "album", ReleaseDate: "2010"},
+			{Source: "spotify", ID: "a2", Name: "Best Of", Type: "compilation", ReleaseDate: "2020"},
+		},
+		Singles: []soulsync.CatalogAlbum{{Source: "spotify", ID: "s1", Name: "Julesne", Type: "single", ReleaseDate: "2018-11-30"}},
+	}
+	page, err := c.Artist(context.Background(), "spotify:7lfNtC2f8xbSmyDT5WAOFH", "Magnus Millang")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.discoAsked != [3]string{"spotify", "7lfNtC2f8xbSmyDT5WAOFH", "Magnus Millang"} {
+		t.Errorf("asked %v", src.discoAsked)
+	}
+	var got []string
+	for _, a := range page.Albums {
+		got = append(got, a.ID+"/"+a.Group)
+	}
+	if strings.Join(got, " ") != "spotify:a2/more spotify:s1/singles spotify:a1/albums" || page.Photo == "" || page.Name != "Magnus Millang" {
+		t.Errorf("page %v %+v", got, page)
+	}
+	if page.Albums[0].Artist != "Magnus Millang" || page.Albums[0].ArtistID != "spotify:7lfNtC2f8xbSmyDT5WAOFH" {
+		t.Errorf("albums carry the artist: %+v", page.Albums[0])
+	}
+	src.discoErr = soulsync.ErrNotFound
+	if _, err := c.Artist(context.Background(), "spotify:x", ""); !errors.Is(err, ErrNotInMetadata) {
 		t.Errorf("unknown artist: %v", err)
 	}
-	if _, err := New(&fakeSearch{}, &fakeMeta{err: errors.New("503")}, &fakeLib{}).Artist(context.Background(), edSheeran); !errors.Is(err, ErrUnavailable) {
-		t.Errorf("metadata down: %v", err)
-	}
-}
-
-type fakePhotos struct {
-	data     []byte
-	err      error
-	gotID    string
-	gotURL   string
-	gotWidth int
-	calls    int
-}
-
-func (f *fakePhotos) Photo(_ context.Context, id, rawURL string, width int) ([]byte, string, error) {
-	f.calls++
-	f.gotID, f.gotURL, f.gotWidth = id, rawURL, width
-	return f.data, "image/jpeg", f.err
-}
-
-func metaWithImages(images ...lidarrmeta.ArtistImage) lidarrmeta.Artist {
-	a := artistMeta()
-	a.Images = images
-	return a
-}
-
-func TestAnArtistPageOffersAPhotoOnlyWhenThereIsOneToShow(t *testing.T) {
-	poster := lidarrmeta.ArtistImage{Type: "Poster", URL: "https://cdn.example/p.jpg"}
-	cases := map[string]struct {
-		meta   lidarrmeta.Artist
-		photos Photos
-		want   string
-	}{
-		"a poster and a fetcher": {metaWithImages(poster), &fakePhotos{}, "/api/artist/" + edSheeran + "/photo"},
-		"no images":              {metaWithImages(), &fakePhotos{}, ""},
-		"only a banner":          {metaWithImages(lidarrmeta.ArtistImage{Type: "Banner", URL: "x"}), &fakePhotos{}, ""},
-		"no fetcher":             {metaWithImages(poster), nil, ""},
-	}
-	for name, c := range cases {
-		cat := New(&fakeSearch{}, &fakeMeta{artist: c.meta}, &fakeLib{})
-		if c.photos != nil {
-			cat.SetPhotos(c.photos)
-		}
-		page, err := cat.Artist(context.Background(), edSheeran)
-		if err != nil || page.Photo != c.want {
-			t.Errorf("%s: photo %q, %v", name, page.Photo, err)
-		}
-	}
-}
-
-func TestArtistPhotoUsesTheAddressTheMetadataServiceGave(t *testing.T) {
-	fp := &fakePhotos{data: []byte("jpeg")}
-	cat := New(&fakeSearch{}, &fakeMeta{artist: metaWithImages(lidarrmeta.ArtistImage{Type: "Poster", URL: "https://cdn.example/p.jpg"})}, &fakeLib{})
-	cat.SetPhotos(fp)
-	data, ct, err := cat.ArtistPhoto(context.Background(), edSheeran, PhotoFull)
-	if err != nil || string(data) != "jpeg" || ct != "image/jpeg" || fp.gotID != edSheeran || fp.gotURL != "https://cdn.example/p.jpg" || fp.gotWidth != PhotoFull {
-		t.Errorf("%q %q %v, asked for %q %q at %d", data, ct, err, fp.gotID, fp.gotURL, fp.gotWidth)
-	}
-	if _, _, err := cat.ArtistPhoto(context.Background(), edSheeran, PhotoThumb); err != nil || fp.gotWidth != PhotoThumb {
-		t.Errorf("the thumbnail size is passed on: %v, %d", err, fp.gotWidth)
-	}
-	fp.calls = 0
-	if _, _, err := cat.ArtistPhoto(context.Background(), edSheeran, 123); !errors.Is(err, coverart.ErrInvalid) || fp.calls != 0 {
-		t.Errorf("any other size is refused before anything is fetched: %v, %d calls", err, fp.calls)
-	}
-}
-
-func TestArtistPhotoErrors(t *testing.T) {
-	poster := lidarrmeta.ArtistImage{Type: "Poster", URL: "https://cdn.example/p.jpg"}
-	fp := &fakePhotos{}
-	catWith := func(m *fakeMeta, photos Photos) *Catalog {
-		c := New(&fakeSearch{}, m, &fakeLib{})
-		if photos != nil {
-			c.SetPhotos(photos)
-		}
-		return c
-	}
-	if _, _, err := catWith(&fakeMeta{}, fp).ArtistPhoto(context.Background(), "../x", PhotoFull); !errors.Is(err, ErrInvalidID) || fp.calls != 0 {
-		t.Errorf("invalid id: %v", err)
-	}
-	if _, _, err := catWith(&fakeMeta{artist: metaWithImages(poster)}, nil).ArtistPhoto(context.Background(), edSheeran, PhotoFull); !errors.Is(err, coverart.ErrNoCover) {
-		t.Errorf("no fetcher: %v", err)
-	}
-	if _, _, err := catWith(&fakeMeta{artist: metaWithImages()}, fp).ArtistPhoto(context.Background(), edSheeran, PhotoFull); !errors.Is(err, coverart.ErrNoCover) || fp.calls != 0 {
-		t.Errorf("no image: %v, %d calls", err, fp.calls)
-	}
-	if _, _, err := catWith(&fakeMeta{err: lidarrmeta.ErrNotFound}, fp).ArtistPhoto(context.Background(), edSheeran, PhotoFull); !errors.Is(err, coverart.ErrNoCover) {
-		t.Errorf("unknown artist: %v", err)
-	}
-	if _, _, err := catWith(&fakeMeta{err: errors.New("503")}, fp).ArtistPhoto(context.Background(), edSheeran, PhotoFull); !errors.Is(err, ErrUnavailable) {
-		t.Errorf("metadata down: %v", err)
+	if _, err := c.Artist(context.Background(), "x", ""); !errors.Is(err, ErrInvalidID) {
+		t.Errorf("invalid: %v", err)
 	}
 }
