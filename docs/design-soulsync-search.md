@@ -1,10 +1,9 @@
 # Design: search through SoulSync instead of MusicBrainz
 
-Status: **parked** (2026-12-14). The MusicBrainz path works for the common case;
-revisit if missing covers, name-mismatch findings or "not found" searches pile up.
-When revisited: the point is to search exactly as SoulSync does, so D1 should be
-option B (SoulSync's own `/api/enhanced-search`), with Deezer only as a speed
-fallback. Nothing is built.
+Status: **decided, to build** (2026-12-18). soulseerr is a front end for SoulSync,
+so it searches exactly as SoulSync does (D1 = B). Unparked after a real miss: an
+artist SoulSync found (typo forgiven, and not in MusicBrainz at all) that
+soulseerr could not.
 
 ## Why
 
@@ -21,6 +20,9 @@ catalogues disagree often enough to hurt:
   carries a dead image link and the album ends up with no artwork at all.
 - **Albums MusicBrainz lacks cannot be requested.**
 - **MusicBrainz outages** ("server busy") take search down.
+- **Search is stricter and smaller than SoulSync's.** "Magnus Milang Freitag"
+  finds Magnus Millang in SoulSync (Spotify forgives the typo); MusicBrainz has no
+  such artist at all, under either spelling.
 
 Asking SoulSync's own search means a request names an album exactly as SoulSync
 will tag it.
@@ -68,11 +70,14 @@ understand, and that stays stable.
 | **B. SoulSync's primary ("spotify")** | Whatever SoulSync prefers, tracks real Spotify | Albums are really iTunes IDs; 2–5 s; ID space depends on SoulSync's internal fallback |
 | **C. Fan out, show the first that answers** | Most coverage | Same album appears several times under different IDs; harder dedupe and ownership |
 
-**Proposal: A (Deezer) for search, with the source kept in every ID** (`deezer:304074527`),
-so another source can be added later without a migration. Open question for
-review: does SoulSync's tagging of a Deezer-named wish come out as well as a
-Spotify-named one? To be checked with one real request before building
-everything.
+**Decision: B, SoulSync's own search.** soulseerr shows what SoulSync shows, in
+SoulSync's source, and follows it if its primary source ever changes. The source
+travels with every ID (`spotify:7lfNtC2f8xbSmyDT5WAOFH`, `itunes:1615058967`),
+because SoulSync's results mix them (iTunes albums, Spotify artists and tracks)
+and its album and artist routes need to be asked with the right one. Deezer stays
+a possible speed fallback only. The cost is speed (4-12 s per search), so the
+search page needs a clear searching state, and results should show per kind as
+they arrive (`source/<src>` streams them) rather than all at once.
 
 ### D2. What happens to MusicBrainz
 
@@ -135,9 +140,11 @@ it never fires.
 
 ## Plan
 
-1. **Spike (half a day):** request one album through Deezer IDs by hand and check
-   what SoulSync makes of it: tags, cover, folder, library check afterwards.
-   Settles D1.
+1. **Spike (half a day):** request one album by hand from SoulSync's own search
+   result (an iTunes album ID, Spotify track IDs) and check what SoulSync makes of
+   it: tags, cover, folder, library check afterwards. Also measure search time
+   from soulseerr's side, and whether streaming per kind makes it feel fast
+   enough.
 2. **Catalogue client:** a `soulsync` client for the four routes, with recorded
    answers as test fixtures (Ternet Ninja, OK Computer, a multi-disc album, a
    compilation).
