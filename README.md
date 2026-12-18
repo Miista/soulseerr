@@ -12,8 +12,10 @@ SoulSync's to show.
 
 ## What it does
 
-A search page with an album poster grid, 24 results at a time: a **Show more** button
-fetches the next page (up to ten pages, 240 results; past that, refine the query). Each
+A search page with an album poster grid. Searching is SoulSync's own search, exactly as
+its search page does it, in the catalogue SoulSync searches (Spotify, Apple Music or
+Deezer): the same results, the same spelling, typos forgiven the same way. It takes a few
+seconds, so the page says *Searching SoulSync…* over placeholder cards meanwhile. Each
 card shows the cover, a **type badge** (Album, EP, Single, …), secondary types (Live,
 Soundtrack, Compilation, …) as small tags, and one of two chips:
 
@@ -25,18 +27,17 @@ Soundtrack, Compilation, …) as small tags, and one of two chips:
 
 The library chips come a moment after the results: once the cards show, the page asks
 `GET /api/library/owned?ids=…` for the albums on screen (at most 60 at a time). soulseerr
-reads their track lists from the metadata service (cached, in parallel) and asks SoulSync
+reads their track lists from SoulSync (cached, in parallel) and asks SoulSync
 about every track of all of them in one question (`POST /api/enhanced-search/library-check`,
 the route SoulSync's own search page badges its results with). It matches by title and
-artist, the way SoulSync does, because the library mostly carries no MusicBrainz IDs. A
+artist, the way SoulSync does. A
 match on the album's name alone is not trusted, since it can be a few of its tracks. If
 SoulSync cannot be asked, the cards simply have no chip.
 
-Clicking a card opens the album: a large cover, release date, rating, genres, a link to
-MusicBrainz, how many of its tracks are in the library, and the **track list** from the
-most representative edition (the most common track count among its editions, earliest
-first), each track with a tick when SoulSync has it. On a compilation each track shows
-its own artist. An open album has its own URL (`#album=<id>`).
+Clicking a card opens the album as SoulSync's catalogue has it: a large cover, release
+date, label, a link to the album on Spotify, Apple Music or Deezer, how many of its tracks
+are in the library, and the **track list**, each track with a tick when SoulSync has it. On a compilation each track shows
+its own artist. An open album has its own URL (`#album=<source>:<id>`, e.g. `#album=spotify:0BIqGyO8QPN16XKQ1e9eD2`).
 
 ## Asking for music
 
@@ -57,12 +58,14 @@ Three things can be asked for, all through the same approval flow:
   pipeline starts on it at once. Link detection is SoulSync's own, vendored with its MIT
   notice.
 
-An album or tracks are sent with the album as MusicBrainz describes it: its title, its
+An album or tracks are sent with the album as SoulSync's catalogue describes it, the way
+SoulSync's own *Add to wishlist* would: its title, its
 own artist (*Various Artists* for a compilation), its type (album, single, EP,
 compilation), its release date and track count, and each track's number and own artist.
 That is what makes SoulSync file a compilation's tracks under the compilation instead of
-under each track's artist. Only the album's MusicBrainz ID and the picked recording IDs
-come from the page; everything else is read again on the server.
+under each track's artist, and the album's cover and IDs in its own catalogue, so SoulSync
+tags and files it as if it had been asked for in SoulSync itself. Only the album's ID and
+the picked track IDs come from the page; everything else is read again on the server.
 
 After an approval soulseerr tells SoulSync to start at once (`POST /api/v1/wishlist/process`)
 rather than waiting for its timer. If SoulSync is busy the request is still approved, says
@@ -89,7 +92,7 @@ approver's or admin's own request is approved at once, marked automatic.
 | Endpoint | Who |
 |---|---|
 | `POST /api/album/{id}/request` | any user: the whole album |
-| `POST /api/album/{id}/tracks/request` with `{"recordings": [...]}` | any user: some tracks, by MusicBrainz recording ID |
+| `POST /api/album/{id}/tracks/request` with `{"recordings": [...]}` | any user: some tracks, by their IDs in the album's catalogue |
 | `POST /api/playlist/preview`, `POST /api/playlist/request` | any user: read a pasted link, ask for it |
 | `GET /api/artists?q=`, `GET /api/artist/{id}` | any user: artist matches, and an artist's albums |
 | `GET /api/requests?scope=mine` | any user: their own |
@@ -138,14 +141,27 @@ with the approver told why, until an admin links them.
 
 ## Where the data comes from
 
-Albums are identified everywhere by their MusicBrainz release-group ID.
+soulseerr is a front end for SoulSync: everything comes from SoulSync. Albums and artists
+are identified everywhere as `<source>:<id>`, the source being the catalogue SoulSync
+named them in (`spotify`, `itunes`, `deezer`).
 
-| Source | Used for | Why |
-|---|---|---|
-| **MusicBrainz** | Search | Its ranking is the best available. About one request per second is allowed, so searches are queued, cached, and typing is debounced. |
-| **Lidarr's hosted metadata service** (`api.lidarr.audio`) | Album details, editions, tracks (with recording IDs and each track's artist), artists' release groups and photos | Cached at the edge, no practical rate limit. It has no documented API for third parties, so the base URL is configurable and a failure only means "details unavailable". It is only a metadata source: no Lidarr of yours is involved. |
-| **Lidarr's image CDN** (`images.lidarr.audio`) | Covers, a cache in front of the Cover Art Archive | More dependable than archive.org's storage nodes. Covers are re-served by soulseerr, so the browser never talks to anyone else. |
-| **SoulSync** | What is in the library; taking requests | It is where the library lives and what fetches music. If it is unreachable the pages still work, just without chips, and nothing can be approved. |
+| SoulSync route | Used for |
+|---|---|
+| `POST /api/enhanced-search` | Search: albums and artists, as SoulSync's search page shows them |
+| `GET /api/album/{id}/tracks?source=` | An album's details and track list |
+| `GET /api/artist/{id}/discography?source=` | An artist's albums, EPs and singles |
+| `POST /api/enhanced-search/library-check` | What is in the library and on a person's wishlist |
+| `POST /api/v1/wishlist`, `/api/v1/wishlist/process` | Requests: onto the asker's wishlist, then started |
+
+The first three are SoulSync's web routes, not its documented `/api/v1`: they answer to an
+admin key, but a SoulSync release can change them, so pin SoulSync's image. SoulSync's free
+Spotify mode answers album searches with Apple Music albums; soulseerr names those as
+`itunes:` so they are looked up where they live.
+
+Covers and artist pictures are fetched by soulseerr and re-served (`GET /api/image?u=…`),
+so the browser never talks to anyone else. Only https addresses on Spotify's, Apple's and
+Deezer's image hosts are fetched (`i.scdn.co`, `*.mzstatic.com`, `*.dzcdn.net`), on
+redirects too; anything else is refused without a request.
 
 The SoulSync routes soulseerr uses are behind one small client (`internal/soulsync`).
 Most are its documented `/api/v1` (wishlist); the playlist and library-check routes are
@@ -208,26 +224,21 @@ soulseerr logs to stdout (`SOULSEERR_SETTING_LOG_LEVEL`, the container runs at `
 - **Every request it serves**: method, path, status, bytes, time, the signed-in user's
   subject, the client address. The page's own files and `/healthz` are `debug`,
   everything else `info`, a 4xx `warn`, a 5xx `error`.
-- **Every request it makes** (MusicBrainz, the metadata service, the cover CDN, SoulSync,
-  ntfy, the identity provider): method, host, path, status, time.
+- **Every request it makes** (SoulSync, the image hosts, ntfy, the identity provider): method, host, path, status, time.
 - **What happened to a request** (asked, approved, declined, deleted, who by), profile
   links, settings changes, notifications sent or failed.
 - **Never** a body, a header, a cookie, an API key or token, or the value of a query
   parameter whose name looks like a secret.
 
-MusicBrainz is asked again once, after two seconds or what it asks for (at most five),
-when a request fails in a way that often passes by itself.
 
 ### Pages and look
 
 - **Album pages** open as pages of their own (`#album=<id>`, with where they were opened
   from in the address), and each nav tab keeps its place like the tabs of a phone app.
-- **Browsing by artist**: searching also finds artists (at most six, MusicBrainz score 50
-  or more). An artist's page (`#artist=<id>`) lists every release group the metadata
-  service has for them, newest first, in tabs for **Albums**, **EPs**, **Singles** and
-  **More**, each card with the **In library** chip, asked for the whole page at once. The
-  artist's photo is fetched by soulseerr itself, only from the image CDN, shrunk and served
-  as JPEG (`GET /api/artist/{id}/photo`).
+- **Browsing by artist**: searching also finds artists (at most six, as SoulSync's search
+  finds them). An artist's page (`#artist=<source>:<id>`) lists their releases in SoulSync's
+  catalogue, newest first, in tabs for **Albums**, **EPs**, **Singles** and **More**, each
+  card with the **In library** chip, asked for the whole page at once.
 - **Light and dark** follow the device (**Auto**), or a choice in the top bar or under
   Account → Appearance, remembered in the browser and set before the first paint.
 - **Loading** shows grey skeleton shapes laid out like the real content; spinners are kept
@@ -243,7 +254,6 @@ services:
     restart: unless-stopped
     ports: ["127.0.0.1:8768:8768"]   # or put it behind your reverse proxy instead
     environment:
-      SOULSEERR_SETTING_MUSICBRAINZ_CONTACT: https://example.org/you   # required
       # SoulSync can be set in Settings → SoulSync instead; set here, it is locked there.
       SOULSEERR_SETTING_SOULSYNC_URL: http://soulsync:8008
       SOULSEERR_SETTING_SOULSYNC_API_KEY: sk_...                       # an admin-scope SoulSync key
@@ -272,20 +282,20 @@ volumes:
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `SOULSEERR_SETTING_MUSICBRAINZ_CONTACT` | yes | | An email address or a project URL. MusicBrainz requires a way to contact whoever runs an application, in the User-Agent. It is sent to MusicBrainz only. |
 | `SOULSEERR_SETTING_SOULSYNC_URL` | no, if set in Settings → SoulSync | | SoulSync's address, as soulseerr reaches it |
 | `SOULSEERR_SETTING_SOULSYNC_API_KEY` | no, if set in Settings → SoulSync | | A SoulSync API key with the **admin** scope (Settings → SoulSync API). A read key turns requests off. |
 | `SOULSEERR_SETTING_NOTIFICATIONS_*` | no | | The ntfy settings (see Notifications) |
 | `SOULSEERR_SETTINGS_READONLY` | no | off | `true` locks the Settings page |
 | `SOULSEERR_DATA_DIR` | no | `/app/data` | Where `soulseerr.db`, `backup/` and `auth/` are kept |
-| `SOULSEERR_SETTING_MUSICBRAINZ_URL` | no | public MusicBrainz | Another MusicBrainz web service (WS/2) |
-| `SOULSEERR_SETTING_METADATA_URL` | no | `https://api.lidarr.audio/api/v0.4` | Another metadata service |
-| `SOULSEERR_SETTING_COVER_URL` | no | Lidarr's image CDN | Another cover source with the Cover Art Archive's paths |
 | `SOULSEERR_SETTING_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn`, `error` |
 | `SOULSEERR_ADDR` | no | `127.0.0.1:8768` | Listen address. The image sets `:8768`. |
 
 Setting either SoulSync variable locks both fields on the page together, so a key typed
 there is never paired with an address it was not meant for.
+
+`SOULSEERR_SETTING_MUSICBRAINZ_CONTACT`, `_MUSICBRAINZ_URL`, `_METADATA_URL` and `_COVER_URL`
+are no longer used either (search goes through SoulSync); one still set is reported in
+the log.
 
 The `SOULSEERR_SETTING_LIDARR_*` variables of earlier versions are no longer used; one
 that is still set is reported in the log.
@@ -331,16 +341,15 @@ Roles are enforced on the server for every route, never by hiding buttons. Group
 are read when someone signs in, so a change of group takes effect at their next sign-in.
 
 Every write refuses a call without an `X-Soulseerr` header and any browser request marked
-cross-site. Everything that reaches an upstream URL is validated first: album and
-recording IDs must be lowercase UUIDs, cover sizes are 250 or 500, and a cover redirect
-may only go to `images.lidarr.audio`, `coverartarchive.org` or `archive.org`.
+cross-site. Everything that reaches an upstream URL is validated first: album, artist and
+track IDs are letters and digits in a known catalogue, and images come only from the
+image hosts above.
 
 ## Development
 
 ```sh
 go test ./... -race
 SOULSEERR_DATA_DIR=/tmp/soulseerr \
-SOULSEERR_SETTING_MUSICBRAINZ_CONTACT=https://example.org/you \
 SOULSEERR_SETTING_SOULSYNC_URL=http://127.0.0.1:8008 \
 SOULSEERR_SETTING_SOULSYNC_API_KEY=sk_... \
 go run .          # http://127.0.0.1:8768
@@ -351,10 +360,8 @@ under `web/static`.
 
 Layout:
 
-- `internal/musicbrainz` — release-group and artist search, one request per second
-- `internal/lidarrmeta` — an album, its editions and tracks, from the metadata service
-- `internal/coverart` — cover images and artist photos through the image CDN
-- `internal/soulsync` — SoulSync: playlists, wishlist, profiles, library check, the key check
+- `internal/soulsync` — SoulSync: search, albums, artists, playlists, wishlist, profiles, library check, the key check
+- `internal/imageproxy` — covers and artist pictures from the catalogues' image hosts, allowlisted and cached
 - `internal/catalog` — search, albums and artists, with what is in the library; degrades when a source is missing
 - `internal/db` — the SQLite database: opening, versioned migrations, backup copy
 - `internal/users` — who has signed in, approvers, SoulSync profile links
