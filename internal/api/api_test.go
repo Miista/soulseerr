@@ -15,7 +15,7 @@ import (
 
 	"github.com/Miista/soulseerr/internal/auth"
 	"github.com/Miista/soulseerr/internal/catalog"
-	"github.com/Miista/soulseerr/internal/coverart"
+	"github.com/Miista/soulseerr/internal/imageproxy"
 	"github.com/Miista/soulseerr/internal/requests"
 	"github.com/Miista/soulseerr/internal/soulsync"
 )
@@ -81,19 +81,20 @@ func (f *fakeCatalog) Detail(_ context.Context, id string) (catalog.Detail, erro
 }
 
 type fakeCovers struct {
-	data     []byte
-	ct       string
-	err      error
-	lastSize int
-	lastID   string
+	data    []byte
+	ct      string
+	err     error
+	lastURL string
+	calls   int
 }
 
-func (f *fakeCovers) Front(_ context.Context, id string, size int) ([]byte, string, error) {
-	f.lastID, f.lastSize = id, size
+func (f *fakeCovers) Fetch(_ context.Context, raw string) ([]byte, string, error) {
+	f.calls++
+	f.lastURL = raw
 	return f.data, f.ct, f.err
 }
 
-func newMux(c Catalog, cv CoverFetcher) *http.ServeMux {
+func newMux(c Catalog, cv Images) *http.ServeMux {
 	mux := http.NewServeMux()
 	New(c, cv, adminAuth(), &fakeUsers{}, &fakeRequests{}, &fakeIssues{}, zerolog.Nop()).Routes(mux)
 	return mux
@@ -178,7 +179,7 @@ func TestAlbumDetail(t *testing.T) {
 		Album:      catalog.Album{ID: id1, Title: "OK Computer"},
 		Genres:     []string{"Rock"},
 		MetadataOK: true,
-		Tracks:     catalog.TrackList{Source: catalog.SourceEdition, Tracks: []catalog.Track{{Disc: 1, Number: "1", Title: "Airbag"}}},
+		Tracks:     catalog.TrackList{Source: catalog.SourceAlbum, Tracks: []catalog.Track{{Disc: 1, Number: "1", Title: "Airbag"}}},
 	}}
 	rec := get(newMux(fc, &fakeCovers{}), "/api/album/"+id1)
 	if rec.Code != http.StatusOK || fc.lastDetailID != id1 {
@@ -197,7 +198,7 @@ func TestAlbumDetail(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Title != "OK Computer" || !d.MetadataOK || d.TrackList.Source != "edition" || len(d.TrackList.Tracks) != 1 || d.TrackList.Tracks[0].Title != "Airbag" {
+	if d.Title != "OK Computer" || !d.MetadataOK || d.TrackList.Source != "album" || len(d.TrackList.Tracks) != 1 || d.TrackList.Tracks[0].Title != "Airbag" {
 		t.Errorf("unexpected body: %s", rec.Body)
 	}
 }
@@ -213,41 +214,30 @@ func TestAlbumDetailErrors(t *testing.T) {
 	}
 }
 
-func TestCover(t *testing.T) {
+const coverURL = "https://i.scdn.co/image/ab67616d0000b273"
+
+func TestImage(t *testing.T) {
 	fcv := &fakeCovers{data: []byte("img"), ct: "image/jpeg"}
-	ok := get(newMux(&fakeCatalog{}, fcv), "/api/cover/"+id1)
+	ok := get(newMux(&fakeCatalog{}, fcv), imageproxy.Path(coverURL))
 	if ok.Code != http.StatusOK || ok.Body.String() != "img" || ok.Header().Get("Content-Type") != "image/jpeg" {
 		t.Errorf("ok case: %d %q %q", ok.Code, ok.Body, ok.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(ok.Header().Get("Cache-Control"), "max-age") || fcv.lastSize != 250 || fcv.lastID != id1 {
-		t.Errorf("Cache-Control = %q, size = %d, id = %q", ok.Header().Get("Cache-Control"), fcv.lastSize, fcv.lastID)
-	}
-
-	get(newMux(&fakeCatalog{}, fcv), "/api/cover/"+id1+"?size=500")
-	if fcv.lastSize != 500 {
-		t.Errorf("size = %d, want 500", fcv.lastSize)
+	if !strings.Contains(ok.Header().Get("Cache-Control"), "max-age") || fcv.lastURL != coverURL || ok.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("Cache-Control = %q, url = %q", ok.Header().Get("Cache-Control"), fcv.lastURL)
 	}
 }
 
-func TestCoverRefusals(t *testing.T) {
+func TestImageRefusesAddressesItDoesNotFetch(t *testing.T) {
 	fcv := &fakeCovers{}
-	for _, size := range []string{"1200", "0", "-250", "abc", "250px", "250%20"} {
-		fcv.lastSize = -1
-		if rec := get(newMux(&fakeCatalog{}, fcv), "/api/cover/"+id1+"?size="+size); rec.Code != http.StatusBadRequest {
-			t.Errorf("size=%s: status = %d, want 400", size, rec.Code)
-		}
-		if fcv.lastSize != -1 {
-			t.Errorf("size=%s reached the fetcher", size)
+	for _, u := range []string{"", "http://i.scdn.co/x", "https://evil.example/x.jpg", "https://169.254.169.254/latest", "file:///etc/passwd"} {
+		if rec := get(newMux(&fakeCatalog{}, fcv), "/api/image?u="+url.QueryEscape(u)); rec.Code != http.StatusBadRequest {
+			t.Errorf("%q: status = %d, want 400", u, rec.Code)
 		}
 	}
-	if rec := get(newMux(&fakeCatalog{}, &fakeCovers{err: coverart.ErrInvalid}), "/api/cover/nope"); rec.Code != http.StatusBadRequest {
-		t.Errorf("invalid id: status = %d, want 400", rec.Code)
+	if fcv.calls != 0 {
+		t.Errorf("a refused address reached the fetcher %d times", fcv.calls)
 	}
-	none := get(newMux(&fakeCatalog{}, &fakeCovers{err: coverart.ErrNoCover}), "/api/cover/"+id1)
-	if none.Code != http.StatusNotFound || !strings.Contains(none.Header().Get("Cache-Control"), "max-age") {
-		t.Errorf("no cover: status = %d, Cache-Control = %q", none.Code, none.Header().Get("Cache-Control"))
-	}
-	down := get(newMux(&fakeCatalog{}, &fakeCovers{err: errors.New("connection refused")}), "/api/cover/"+id1)
+	down := get(newMux(&fakeCatalog{}, &fakeCovers{err: errors.New("connection refused")}), imageproxy.Path(coverURL))
 	if down.Code != http.StatusServiceUnavailable || strings.Contains(down.Body.String(), "refused") {
 		t.Errorf("upstream failure: status = %d body = %q", down.Code, down.Body)
 	}
@@ -255,7 +245,7 @@ func TestCoverRefusals(t *testing.T) {
 
 func TestOnlyGetIsAllowed(t *testing.T) {
 	mux := newMux(&fakeCatalog{}, &fakeCovers{})
-	for _, path := range []string{"/api/search?q=radiohead", "/api/album/" + id1, "/api/cover/" + id1, "/healthz"} {
+	for _, path := range []string{"/api/search?q=radiohead", "/api/album/" + id1, imageproxy.Path(coverURL), "/healthz"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
 		if rec.Code != http.StatusMethodNotAllowed {
@@ -270,28 +260,15 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-func TestSearchPagingParameters(t *testing.T) {
-	fc := &fakeCatalog{res: catalog.SearchResult{Albums: []catalog.Album{}, HasMore: true}}
+func TestSearchIsOnePage(t *testing.T) {
+	fc := &fakeCatalog{res: catalog.SearchResult{Albums: []catalog.Album{}}}
 	mux := newMux(fc, &fakeCovers{})
-
-	rec := get(mux, "/api/search?q=radiohead&offset=48")
-	if rec.Code != http.StatusOK || fc.lastOffset != 48 {
+	if rec := get(mux, "/api/search?q=radiohead"); rec.Code != http.StatusOK || fc.lastOffset != 0 {
 		t.Fatalf("status = %d, offset passed = %d", rec.Code, fc.lastOffset)
 	}
-	var body struct {
-		Offset  int  `json:"offset"`
-		HasMore bool `json:"hasMore"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body.Offset != 48 || !body.HasMore {
-		t.Errorf("offset and hasMore should be echoed: %s", rec.Body)
-	}
-
-	get(mux, "/api/search?q=radiohead")
-	if fc.lastOffset != 0 {
-		t.Errorf("a missing offset must mean 0, got %d", fc.lastOffset)
+	// SoulSync's search answers one page: a later page is not something to ask for.
+	if rec := get(mux, "/api/search?q=radiohead&offset=24"); rec.Code != http.StatusBadRequest {
+		t.Errorf("offset 24: status = %d, want 400", rec.Code)
 	}
 }
 

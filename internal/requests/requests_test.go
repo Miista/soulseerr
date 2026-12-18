@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	album1 = "b1392450-e666-3926-a536-22c65f834433"
-	album2 = "48140466-cff6-3222-bd55-63c27e43190d"
-	album3 = "59f47b29-50dd-4335-a81b-02297c790208"
+	album1 = "spotify:6dVIqQ8qmQ5GBnJ9shOYGE"
+	album2 = "itunes:1097861387"
+	album3 = "deezer:14879699"
 )
 
 // artist1 is the artist ID the cards in these tests carry.
-const artist1 = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+const artist1 = "spotify:4Z8W4fKeB5YxbusRsdQVPb"
 
 // fakeCatalog is everything an album request touches: the catalog that reads
 // the album (Albums), SoulSync that takes it (Playlists), and the profile links,
@@ -51,11 +51,12 @@ func (f *fakeCatalog) Detail(_ context.Context, id string) (catalog.Detail, erro
 	if f.wantedErr != nil {
 		return catalog.Detail{}, f.wantedErr
 	}
-	d := catalog.Detail{MetadataOK: true, Released: "1997-05-21"}
+	source, raw, _ := catalog.SplitID(id)
+	d := catalog.Detail{MetadataOK: true, Released: "1997-05-21", Source: source, SourceID: raw, CoverURL: "https://i.scdn.co/image/okc"}
 	d.ID, d.Title, d.Artist, d.ArtistID, d.Type = id, f.title, f.artist, artist1, "Album"
-	d.Tracks = catalog.TrackList{Source: catalog.SourceEdition, Tracks: []catalog.Track{
-		{Disc: 1, Number: "1", Title: "Airbag", Recording: "11111111-0000-4000-8000-000000000001"},
-		{Disc: 1, Number: "2", Title: "Paranoid Android", Recording: "11111111-0000-4000-8000-000000000002"},
+	d.Tracks = catalog.TrackList{Source: catalog.SourceAlbum, Tracks: []catalog.Track{
+		{Disc: 1, Number: "1", Title: "Airbag", Recording: "6kU8qGgyY4aTtrQVEvPvaN"},
+		{Disc: 1, Number: "2", Title: "Paranoid Android", Recording: "6LgJvl0Xdtc73RJ1mmpotq"},
 	}}
 	if !f.wanted {
 		d.Status = catalog.StatusAvailable

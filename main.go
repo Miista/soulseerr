@@ -4,11 +4,11 @@
 // once an approver says yes it goes to SoulSync, onto the asker's own wishlist
 // (or as their playlist), and SoulSync does the rest.
 //
-// Three sources, each doing what it is best at: MusicBrainz answers searches,
-// Lidarr's hosted metadata service gives an album's details and tracks (and
-// its image CDN the covers), and SoulSync says what is already in the library.
+// Everything comes from SoulSync: its own search, album and artist pages (in
+// the catalogue SoulSync searches, Spotify, iTunes or Deezer), and its library
+// check. Covers are fetched through soulseerr from those catalogues' image hosts.
 //
-// SoulSync is set by environment variables (see the README); the notification
+// SoulSync is set on the settings page or by environment variables; the notification
 // settings are on the settings page, where an environment variable can pin any
 // of them. There is login (authy): a local account, or OIDC, with roles from groups.
 // With the login switched off the server binds to loopback only by default.
@@ -35,12 +35,10 @@ import (
 	"github.com/Miista/soulseerr/internal/api"
 	"github.com/Miista/soulseerr/internal/auth"
 	"github.com/Miista/soulseerr/internal/catalog"
-	"github.com/Miista/soulseerr/internal/coverart"
 	"github.com/Miista/soulseerr/internal/db"
 	"github.com/Miista/soulseerr/internal/httplog"
+	"github.com/Miista/soulseerr/internal/imageproxy"
 	"github.com/Miista/soulseerr/internal/issues"
-	"github.com/Miista/soulseerr/internal/lidarrmeta"
-	"github.com/Miista/soulseerr/internal/musicbrainz"
 	"github.com/Miista/soulseerr/internal/notify"
 	"github.com/Miista/soulseerr/internal/requests"
 	"github.com/Miista/soulseerr/internal/settings"
@@ -72,40 +70,11 @@ func main() {
 		os.Exit(code)
 	}
 	logger := newLogger(os.Getenv("SOULSEERR_SETTING_LOG_LEVEL"))
-	// Every request soulseerr makes (MusicBrainz, the metadata service, the cover CDN,
-	// Lidarr, ntfy, the identity provider) goes through the default transport, so one
-	// wrapper writes them all down.
+	// Every request soulseerr makes (SoulSync, the image hosts, ntfy, the identity
+	// provider) goes through the default transport, so one wrapper writes them all down.
 	http.DefaultTransport = httplog.Transport(http.DefaultTransport, logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	// MusicBrainz requires a contact in the User-Agent. There is deliberately
-	// no default: it is the operator's to choose, and it is only ever sent to
-	// MusicBrainz.
-	contact := os.Getenv("SOULSEERR_SETTING_MUSICBRAINZ_CONTACT")
-	mbURL := os.Getenv("SOULSEERR_SETTING_MUSICBRAINZ_URL") // default: the public MusicBrainz
-	var (
-		mb  *musicbrainz.Client
-		err error
-	)
-	if mbURL != "" {
-		requireHTTPURL(logger, "SOULSEERR_SETTING_MUSICBRAINZ_URL", mbURL)
-		mb, err = musicbrainz.NewAt(mbURL, contact)
-	} else {
-		mb, err = musicbrainz.New(contact)
-	}
-	if err != nil {
-		logger.Fatal().Msg("SOULSEERR_SETTING_MUSICBRAINZ_CONTACT must be set to an email address or a project URL: MusicBrainz requires a way to contact whoever runs an application")
-	}
-
-	metaURL := os.Getenv("SOULSEERR_SETTING_METADATA_URL") // default: Lidarr's hosted metadata service
-	if metaURL != "" {
-		requireHTTPURL(logger, "SOULSEERR_SETTING_METADATA_URL", metaURL)
-	}
-	coverURL := os.Getenv("SOULSEERR_SETTING_COVER_URL") // default: Lidarr's image CDN
-	if coverURL != "" {
-		requireHTTPURL(logger, "SOULSEERR_SETTING_COVER_URL", coverURL)
-	}
 
 	addr := os.Getenv("SOULSEERR_ADDR")
 	if addr == "" {
@@ -115,6 +84,14 @@ func main() {
 	dataDir := os.Getenv("SOULSEERR_DATA_DIR")
 	if dataDir == "" {
 		dataDir = defaultDataDir
+	}
+	// Search and album details come from SoulSync's own catalogue now: MusicBrainz,
+	// the hosted metadata service and the Cover Art Archive are not used.
+	for _, gone := range []string{"SOULSEERR_SETTING_MUSICBRAINZ_CONTACT", "SOULSEERR_SETTING_MUSICBRAINZ_URL",
+		"SOULSEERR_SETTING_METADATA_URL", "SOULSEERR_SETTING_COVER_URL"} {
+		if _, set := os.LookupEnv(gone); set {
+			logger.Warn().Msg(gone + " is no longer used: soulseerr searches through SoulSync")
+		}
 	}
 	for _, gone := range []string{"SOULSEERR_SETTING_LIDARR_URL", "SOULSEERR_SETTING_LIDARR_API_KEY", "SOULSEERR_SETTING_LIDARR_ROOT_FOLDER",
 		"SOULSEERR_SETTING_LIDARR_QUALITY_PROFILE_ID", "SOULSEERR_SETTING_LIDARR_WEB_URL", "SOULSEERR_SETTING_LIDARR_METADATA_PROFILE_ID"} {
@@ -188,7 +165,7 @@ func main() {
 		}()
 	}
 
-	cat := catalog.New(mb, lidarrmeta.New(metaURL), soul)
+	cat := catalog.New(soul, soul)
 	mux := http.NewServeMux()
 	flow := requests.NewService(requests.NewStore(database))
 	flow.SetPlaylists(soul, known)
@@ -208,9 +185,7 @@ func main() {
 
 	// Live checks, remembered briefly: the nav asks on every page load.
 	problems := issues.Combine(30*time.Second, authn, notifySettings, soul)
-	covers := coverart.New(coverURL)
-	cat.SetPhotos(covers)
-	api.New(cat, covers, authn, known, flow, problems, logger).
+	api.New(cat, imageproxy.New(), authn, known, flow, problems, logger).
 		Artists(cat).
 		SoulSync(soulSettings).
 		Playlists(flow).

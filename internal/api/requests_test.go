@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"github.com/Miista/soulseerr/internal/coverart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -374,7 +373,7 @@ func artistRig(rq *fakeRequests, fa *fakeArtists, who auth.Role) *http.ServeMux 
 }
 
 func TestArtistSearchReturnsTheHitsAndValidatesTheQuery(t *testing.T) {
-	fa := &fakeArtists{hits: []catalog.ArtistHit{{ID: "b8a7c51f-362c-4dcb-a259-bc6e0095f0a6", Name: "Ed Sheeran", Disambiguation: "UK singer"}}}
+	fa := &fakeArtists{hits: []catalog.ArtistHit{{ID: "b8a7c51f-362c-4dcb-a259-bc6e0095f0a6", Name: "Ed Sheeran"}}}
 	mux := artistRig(&fakeRequests{}, fa, auth.User)
 	rec := get(mux, "/api/artists?q=+ed+sheeran+")
 	if rec.Code != 200 || fa.lastQ != "ed sheeran" || !strings.Contains(rec.Body.String(), `"name":"Ed Sheeran"`) {
@@ -427,45 +426,9 @@ func TestAnArtistsPageErrors(t *testing.T) {
 func TestArtistRoutesAre404WhenNotSetUp(t *testing.T) {
 	mux := http.NewServeMux()
 	New(&fakeCatalog{}, &fakeCovers{}, as(auth.User), &fakeUsers{}, &fakeRequests{}, &fakeIssues{}, zerolog.Nop()).Routes(mux)
-	for _, p := range []string{"/api/artists?q=ed", artistPath, artistPath + "/photo"} {
+	for _, p := range []string{"/api/artists?q=ed", artistPath} {
 		if rec := get(mux, p); rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %d", p, rec.Code)
-		}
-	}
-}
-
-func TestArtistPhotoRouteServesTheImageAndMapsErrors(t *testing.T) {
-	fa := &fakeArtists{photo: []byte("jpegbytes")}
-	rec := get(artistRig(&fakeRequests{}, fa, auth.User), artistPath+"/photo")
-	if rec.Code != 200 || rec.Body.String() != "jpegbytes" || rec.Header().Get("Content-Type") != "image/jpeg" || !strings.Contains(rec.Header().Get("Cache-Control"), "max-age") {
-		t.Errorf("%d %q %v", rec.Code, rec.Body, rec.Header())
-	}
-	for _, c := range []struct {
-		err  error
-		want int
-	}{{catalog.ErrInvalidID, 400}, {coverart.ErrInvalid, 400}, {coverart.ErrNoCover, 404}, {errors.New("dial tcp 10.0.0.1: secret"), 503}} {
-		rec := get(artistRig(&fakeRequests{}, &fakeArtists{err: c.err}, auth.User), artistPath+"/photo")
-		if rec.Code != c.want || strings.Contains(rec.Body.String(), "secret") {
-			t.Errorf("%v: %d %s", c.err, rec.Code, rec.Body)
-		}
-	}
-}
-
-func TestArtistPhotoRouteTakesOnlyTheTwoSizes(t *testing.T) {
-	for size, want := range map[string]int{"": 480, "480": 480, "96": 96} {
-		fa := &fakeArtists{photo: []byte("x")}
-		path := artistPath + "/photo"
-		if size != "" {
-			path += "?size=" + size
-		}
-		if rec := get(artistRig(&fakeRequests{}, fa, auth.User), path); rec.Code != 200 || fa.lastSize != want {
-			t.Errorf("size %q: %d, asked for %d", size, rec.Code, fa.lastSize)
-		}
-	}
-	for _, size := range []string{"0", "100", "1000", "abc", "-96"} {
-		fa := &fakeArtists{photo: []byte("x")}
-		if rec := get(artistRig(&fakeRequests{}, fa, auth.User), artistPath+"/photo?size="+size); rec.Code != http.StatusBadRequest || fa.calls != 0 {
-			t.Errorf("size %q: %d, %d calls", size, rec.Code, fa.calls)
 		}
 	}
 }

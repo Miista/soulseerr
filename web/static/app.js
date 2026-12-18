@@ -3,13 +3,20 @@ const STATUS_LABELS = {
   pending: 'Pending approval',
 };
 
-// MusicBrainz answers about one search a second, so wait for a pause in the
-// typing rather than searching on every few keystrokes.
+// SoulSync's search takes a few seconds, so wait for a pause in the typing
+// rather than searching on every few keystrokes.
 const DEBOUNCE_MS = 600;
 const SWIPE_W = 96; // how far a row slides to show its Delete button
 const MIN_QUERY = 2;
 const PLAYLIST_FIRST = 50; // tracks a playlist preview lists before "Show all"
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// artistHash is an artist page's address: its ID, and its name, which SoulSync
+// needs alongside the ID and cannot give back from the ID alone.
+function artistHash(id, name) {
+  return '#artist=' + id + (name ? '&name=' + encodeURIComponent(name) : '');
+}
+
+// ID is an album or artist in the catalogue SoulSync searches: <source>:<id>.
+const ID = /^(spotify|itunes|deezer):[A-Za-z0-9]{1,64}$/;
 // LINK is something pasted rather than typed: an address, or Apple's itunes:/applemusic: URIs.
 // What kind of link it is, is SoulSync's own detection's to say (vendor/soulsync-url-detect.js).
 const LINK = /^(?:https?:\/\/|www\.|itunes:|applemusic:)|(?:^|[./])(?:spotify\.com|deezer\.com|deezer\.page\.link|apple\.com|youtube\.com|youtu\.be)\//i;
@@ -769,7 +776,7 @@ function App() {
     },
 
     openArtist(hit) {
-      history.pushState({ artist: hit.id }, '', location.pathname + location.search + '#artist=' + hit.id);
+      history.pushState({ artist: hit.id }, '', location.pathname + location.search + artistHash(hit.id, hit.name));
       this.showArtist(hit.id, hit.name, hit.disambiguation);
     },
 
@@ -780,10 +787,12 @@ function App() {
       this.artistLoading = true;
       window.scrollTo(0, 0);
       try {
-        const res = await api('/api/artist/' + id, { cache: 'no-store' });
+        // The name helps SoulSync when the ID alone is not enough; it may be empty.
+        const res = await api('/api/artist/' + id + (name ? '?name=' + encodeURIComponent(name) : ''), { cache: 'no-store' });
         if (!res.ok) throw new Error(res.status === 404 ? 'That artist could not be found.' : (await res.text()).trim() || res.statusText);
         const data = await res.json();
         if (mine !== artistSeq) return;
+        if (!data.name) data.name = this.artist.name; // SoulSync's discography does not repeat it
         this.artist = data;
         this.artistGroup = ['albums', 'eps', 'singles', 'more'].find((g) => data.albums.some((a) => a.group === g)) || 'albums';
         if (data.libraryOk) this.loadOwned(this.gridAlbums()); // the tab on screen; another tab asks when opened
@@ -833,7 +842,7 @@ function App() {
         if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
         const data = await res.json();
         if (mine !== seq) return;
-        // MusicBrainz can shift between pages; never show an album twice.
+        // Never show an album twice.
         const seen = new Set(this.albums.map((a) => a.id));
         const added = data.albums.filter((a) => !seen.has(a.id));
         this.albums = this.albums.concat(added);
@@ -945,8 +954,8 @@ function App() {
       let ctx = { from: 'search', artist: '' };
       let hash = '#album=' + card.id;
       if (this.artist && this.page === 'search') {
-        ctx = { from: 'artist', artist: this.artist.id };
-        hash += '&artist=' + this.artist.id;
+        ctx = { from: 'artist', artist: this.artist.id, name: this.artist.name || '' };
+        hash += '&artist=' + this.artist.id + (ctx.name ? '&name=' + encodeURIComponent(ctx.name) : '');
       } else if (this.page === 'requests') {
         ctx = { from: 'requests', artist: '' };
         hash += '&from=requests';
@@ -959,7 +968,7 @@ function App() {
 
     // backLabel is what the album page's back link says.
     backLabel() {
-      if (this.albumCtx.from === 'artist') return (this.artist && this.artist.name) || 'Artist';
+      if (this.albumCtx.from === 'artist') return (this.artist && this.artist.name) || 'Releases';
       return this.albumCtx.from === 'requests' ? 'Requests' : 'Search';
     },
 
@@ -968,11 +977,11 @@ function App() {
     albumHash(hash) {
       const q = new URLSearchParams(hash.replace(/^#/, ''));
       const id = q.get('album');
-      if (!id || !UUID.test(id)) return null;
+      if (!id || !ID.test(id)) return null;
       const artist = q.get('artist');
-      if (artist && UUID.test(artist)) return { id, ctx: { from: 'artist', artist } };
-      if (q.get('from') === 'requests') return { id, ctx: { from: 'requests', artist: '' } };
-      return { id, ctx: { from: 'search', artist: '' } };
+      if (artist && ID.test(artist)) return { id, ctx: { from: 'artist', artist, name: (q.get('name') || '').slice(0, 200) } };
+      if (q.get('from') === 'requests') return { id, ctx: { from: 'requests', artist: '', name: '' } };
+      return { id, ctx: { from: 'search', artist: '', name: '' } };
     },
 
     async show(card) {
@@ -1151,7 +1160,7 @@ function App() {
       // Opened by a reload or a pasted link: there is no earlier page to go back to, so go to
       // the place the address names.
       const c = this.albumCtx;
-      const target = c.from === 'artist' ? '#artist=' + c.artist : c.from === 'requests' ? '#/requests' : '';
+      const target = c.from === 'artist' ? artistHash(c.artist, c.name) : c.from === 'requests' ? '#/requests' : '';
       history.replaceState(null, '', location.pathname + location.search + target);
     },
 
@@ -1174,15 +1183,18 @@ function App() {
       }
       // An artist's hash shows their page in Search; an album's hash opens its sheet
       // over whatever is showing, so the artist's page stays behind it.
-      const am = /^#artist=(.+)$/.exec(location.hash);
-      if (am && UUID.test(am[1])) {
+      // #artist=<id>&name=<name>: the name travels in the address, since SoulSync
+      // cannot be asked for it by the ID alone.
+      const aq = /^#artist=/.test(location.hash) ? new URLSearchParams(location.hash.slice(1)) : null;
+      const am = aq && ID.test(aq.get('artist') || '') ? [null, aq.get('artist'), (aq.get('name') || '').slice(0, 200)] : null;
+      if (am) {
         if (this.selected) {
           detailSeq++;
           this.selected = null;
           this.restoreScroll();
         }
         if (this.page !== 'search') this.showPage('search');
-        if (!this.artist || this.artist.id !== am[1]) this.showArtist(am[1]);
+        if (!this.artist || this.artist.id !== am[1]) this.showArtist(am[1], am[2]);
         return;
       }
       if (!/^#album=/.test(location.hash)) this.artist = null;
@@ -1194,7 +1206,7 @@ function App() {
         this.albumCtx = alb.ctx;
         if (alb.ctx.from === 'artist') {
           if (this.page !== 'search') this.showPage('search');
-          if (!this.artist || this.artist.id !== alb.ctx.artist) this.showArtist(alb.ctx.artist);
+          if (!this.artist || this.artist.id !== alb.ctx.artist) this.showArtist(alb.ctx.artist, alb.ctx.name);
         } else if (alb.ctx.from === 'requests') {
           this.artist = null;
           if (this.page !== 'requests') this.showPage('requests');
@@ -1203,7 +1215,7 @@ function App() {
           if (this.page !== 'search') this.showPage('search');
         }
         if (!this.selected || this.selected.id !== alb.id) {
-          this.show(this.albums.find((a) => a.id === alb.id) || { id: alb.id, secondaryTypes: [], cover: '/api/cover/' + alb.id });
+          this.show(this.albums.find((a) => a.id === alb.id) || { id: alb.id, secondaryTypes: [], cover: '' });
         }
       } else if (this.selected) {
         detailSeq++;
@@ -1214,7 +1226,7 @@ function App() {
 
     // view merges what the search result already told us with the fuller
     // detail, so the sheet has a title the moment it opens and still works
-    // when the metadata service is down.
+    // when SoulSync cannot be asked.
     view() {
       const s = this.selected || {};
       const d = this.detail && this.detail.metadataOk ? this.detail : {};
@@ -1230,15 +1242,15 @@ function App() {
       };
     },
 
-    // coverSrc is empty (no request) while no album is open, so the sheet's
-    // image never asks for /api/cover/undefined as the sheet is torn down.
-    // thumbSrc is the small cover the lists already loaded (so it comes from the
-    // browser's cache); it shows under the larger one until that has arrived.
+    // coverSrc is empty (no request) while no album is open or none is known.
+    // thumbSrc is the cover the lists already loaded (so it comes from the
+    // browser's cache); the album's own, once its details are in, shows over it.
     thumbSrc() {
-      return this.selected ? '/api/cover/' + this.selected.id : '';
+      return this.selected ? this.selected.cover || '' : '';
     },
     coverSrc() {
-      return this.selected ? '/api/cover/' + this.selected.id + '?size=500' : '';
+      if (!this.selected) return '';
+      return (this.detail && this.detail.metadataOk && this.detail.cover) || this.selected.cover || '';
     },
 
     tracks() {
@@ -1263,10 +1275,9 @@ function App() {
       if (tl.source === 'library' && d.library) {
         return `From your library: ${d.library.tracksHave} of ${d.library.tracksTotal} tracks on disk`;
       }
-      if (tl.source === 'edition' && tl.edition) {
-        const e = tl.edition;
-        const bits = [e.date, e.format, e.country].filter(Boolean).join(' · ');
-        return `Edition: ${bits || 'unknown'} · ${e.trackCount} tracks, the most common of ${e.editionsTotal} editions`;
+      if (tl.source === 'album' && tl.tracks.length) {
+        const bits = [d.label, d.sourceName && 'from ' + d.sourceName].filter(Boolean).join(' · ');
+        return `${tl.tracks.length} ${tl.tracks.length === 1 ? 'track' : 'tracks'}${bits ? ' · ' + bits : ''}`;
       }
       return '';
     },
@@ -1358,7 +1369,18 @@ function App() {
       }
       if (r.kind === 'playlist') return; // a playlist has no page here; SoulSync has it
       const id = this.reqAlbum(r);
-      this.open({ id, title: r.title, artist: r.artist, secondaryTypes: [], cover: '/api/cover/' + id });
+      // Requests from before soulseerr searched through SoulSync name a MusicBrainz
+      // album, which has no page here any more: they stay in the list as history.
+      if (!ID.test(id)) return;
+      this.open({ id, title: r.title, artist: r.artist, secondaryTypes: [], cover: this.reqCover(r) });
+    },
+
+    // reqCover is a request's cover: a playlist's own picture, or the album's in
+    // the catalogue it was requested from (none for requests from before that).
+    reqCover(r) {
+      if (r.kind === 'playlist') return r.image || '';
+      const c = r.wish && r.wish.cover;
+      return c ? '/api/image?u=' + encodeURIComponent(c) : '';
     },
 
     // reqAlbum is the album a request is about: for some tracks, the album they are from.

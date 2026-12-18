@@ -10,7 +10,6 @@ import (
 
 	"github.com/Miista/soulseerr/internal/auth"
 	"github.com/Miista/soulseerr/internal/catalog"
-	"github.com/Miista/soulseerr/internal/musicbrainz"
 	"github.com/Miista/soulseerr/internal/soulsync"
 )
 
@@ -157,13 +156,13 @@ func (s *Service) TracksEnabled() bool { return s.albums != nil && s.PlaylistsEn
 
 // SubmitTracks is someone asking for some tracks of an album. The album is read
 // from the catalog and the tracks looked up in its track list by recording, so
-// only real tracks of a real album can be asked for, described as MusicBrainz
-// describes them. Then it is the same flow as a playlist.
+// only real tracks of a real album can be asked for, described as SoulSync's
+// catalogue describes them. Then it is the same flow as a playlist.
 func (s *Service) SubmitTracks(ctx context.Context, p auth.Principal, albumID string, recordings []string) (Outcome, error) {
 	if !p.Role.AtLeast(auth.User) || p.Role == auth.None {
 		return Outcome{}, ErrForbidden
 	}
-	if !musicbrainz.ValidID(albumID) {
+	if !catalog.ValidID(albumID) {
 		return Outcome{}, catalog.ErrInvalidID
 	}
 	if !s.TracksEnabled() {
@@ -233,22 +232,17 @@ func (s *Service) wholeAlbum(ctx context.Context, albumID string) (soulsync.Wish
 func wishFor(d catalog.Detail, recordings []string) (soulsync.Wish, error) {
 	picked := map[string]bool{}
 	for _, r := range recordings {
-		if !musicbrainz.ValidID(r) {
+		if !catalog.ValidTrackID(r) {
 			return soulsync.Wish{}, ErrBadTracks
 		}
 		picked[r] = true
 	}
+	// Everything named as SoulSync's catalogue names it, so the wish is what
+	// SoulSync's own "add to wishlist" would have made of the same album.
 	w := soulsync.Wish{
-		AlbumID: d.ID, Album: d.Title, AlbumArtist: d.Artist, Type: d.Type,
+		AlbumID: d.ID, ReleaseID: d.SourceID, Source: d.Source, Cover: d.CoverURL,
+		Album: d.Title, AlbumArtist: d.Artist, Type: d.Type,
 		SecondaryTypes: d.SecondaryTypes, Date: d.Released, TrackTotal: len(d.Tracks.Tracks),
-	}
-	if e := d.Tracks.Edition; e != nil {
-		w.ReleaseID = e.ID
-		// The album's own date, as its tags would have it. An edition's is often
-		// only a year (stored as 1 January) or a later reissue's.
-		if w.Date == "" {
-			w.Date = e.Date
-		}
 	}
 	found := map[string]bool{}
 	for i, t := range d.Tracks.Tracks {
@@ -261,7 +255,7 @@ func wishFor(d catalog.Detail, recordings []string) (soulsync.Wish, error) {
 			n = i + 1
 		}
 		w.Tracks = append(w.Tracks, soulsync.WishTrack{
-			Recording: t.Recording, Title: t.Title, Artist: t.Artist, Disc: max(t.Disc, 1), Number: n, DurationMs: t.DurationMs,
+			Recording: t.Recording, Title: t.Title, Artist: t.Artist, Artists: t.Artists, Disc: max(t.Disc, 1), Number: n, DurationMs: t.DurationMs,
 		})
 	}
 	if len(found) != len(picked) {
@@ -449,7 +443,7 @@ func person(p auth.Principal) Person { return Person{Sub: p.Sub, Name: p.Name} }
 // The album and its tracks are read from the catalog; only the album's ID is
 // taken from the page.
 func (s *Service) Submit(ctx context.Context, p auth.Principal, a Ask) (Outcome, error) {
-	if !musicbrainz.ValidID(a.AlbumID) {
+	if !catalog.ValidID(a.AlbumID) {
 		return Outcome{}, catalog.ErrInvalidID
 	}
 	if !p.Role.AtLeast(auth.User) || p.Role == auth.None {

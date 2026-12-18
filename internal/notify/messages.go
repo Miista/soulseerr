@@ -3,7 +3,6 @@ package notify
 import (
 	"strings"
 
-	"github.com/Miista/soulseerr/internal/coverart"
 	"github.com/Miista/soulseerr/internal/requests"
 )
 
@@ -64,14 +63,27 @@ func Compose(e Event, who Audience, appURL string, poster bool) Message {
 		m.Body = artist + "\nIt was approved and is in SoulSync, which was busy, so it starts with SoulSync's next run."
 		m.Click = albumLink(appURL, r)
 	}
-	if rg := r.ReleaseGroup(); poster && rg != "" {
-		m.Attach = coverart.DefaultBase + "/release-group/" + rg + "/front-500"
+	if poster {
+		m.Attach = coverOf(r)
 	}
 	return m
 }
 
-// albumLink opens the album's sheet, or for a playlist the requests page. The ID is a UUID (checked when the request
-// was made), so nothing in it can break out of the address.
+// coverOf is the album's cover for the notification: its cover in the catalogue
+// it was requested from, or, for a request stored before soulseerr searched
+// through SoulSync, the Cover Art Archive's for its MusicBrainz release group.
+func coverOf(r requests.Record) string {
+	if r.Wish != nil && r.Wish.Cover != "" {
+		return r.Wish.Cover
+	}
+	if rg := r.ReleaseGroup(); rg != "" && (r.Wish == nil || r.Wish.Source == "") && !strings.Contains(rg, ":") {
+		return "https://images.lidarr.audio/cache/https://coverartarchive.org/release-group/" + rg + "/front-500"
+	}
+	return ""
+}
+
+// albumLink opens the album's sheet, or for a playlist the requests page. The ID was checked when the request
+// was made (letters, digits, dashes and a colon), so nothing in it can break out of the address.
 func albumLink(appURL string, r requests.Record) string {
 	if r.AlbumID == "" {
 		return ""
