@@ -749,3 +749,6 @@ main.account { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
 /* On the Users tab the note about locked fields has nothing to say, but it keeps its place, so the
    tabs under it do not jump up when you switch to Users. */
 .env-note.is-hidden { visibility: hidden; }
+
+/* SoulSync's search takes a few seconds: say what is happening above the skeletons. */
+.note-text.searching { margin: 4px 0 12px; }

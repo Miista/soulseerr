@@ -356,7 +356,10 @@ func (c *Catalog) Detail(ctx context.Context, id string) (Detail, error) {
 	al := albumOf(a.Album)
 	al.ID = id
 	d.Album = al
-	d.Released, d.Label, d.SourceURL, d.CoverURL = a.Album.ReleaseDate, a.Album.Label, a.Album.URL, a.Album.Image
+	d.Released, d.Label, d.CoverURL = a.Album.ReleaseDate, a.Album.Label, a.Album.Image
+	if strings.HasPrefix(a.Album.URL, "https://") && len(a.Album.URL) < 500 {
+		d.SourceURL = a.Album.URL // the page links to it: only an https address
+	}
 	d.Tracks = trackList(a)
 	c.markOwned(ctx, &d)
 	return d, nil

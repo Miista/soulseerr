@@ -365,7 +365,7 @@ func (c *Client) Add(ctx context.Context, p Playlist, profile int64) (string, er
 }
 
 // Wish is some tracks of one album, to be put on a profile's wishlist. It
-// carries the album as MusicBrainz knows it, so SoulSync files the tracks under
+// carries the album as SoulSync's catalogue knows it, so SoulSync files the tracks under
 // the right album: a compilation under Various Artists, not under each track's
 // artist, which is what happens when a track arrives without its album's credit.
 type Wish struct {
@@ -382,7 +382,7 @@ type Wish struct {
 	Cover          string      `json:"cover,omitempty"`
 	Album          string      `json:"album"`
 	AlbumArtist    string      `json:"albumArtist"`
-	Type           string      `json:"type,omitempty"`           // MusicBrainz primary type: Album, Single, EP, …
+	Type           string      `json:"type,omitempty"`           // primary type: Album, Single, EP, …
 	SecondaryTypes []string    `json:"secondaryTypes,omitempty"` // Compilation, Soundtrack, …
 	Date           string      `json:"date,omitempty"`           // release date, YYYY[-MM[-DD]]
 	TrackTotal     int         `json:"trackTotal,omitempty"`
@@ -400,7 +400,7 @@ type WishTrack struct {
 }
 
 // albumType is the release type in the words SoulSync's wishlist uses (Spotify's).
-// A compilation is a secondary type in MusicBrainz, so it is looked for first.
+// A compilation is a secondary type, so it is looked for first.
 func (w Wish) albumType() string {
 	for _, s := range w.SecondaryTypes {
 		if strings.EqualFold(s, "Compilation") {

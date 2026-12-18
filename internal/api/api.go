@@ -434,7 +434,7 @@ func (s *Server) markPending(albums []catalog.Album) {
 
 // handleOwned says how much of each album is in the library, for the chips on
 // search results and an artist's page, which the page asks for once they show:
-// ?ids=<release group>,<release group>,… (at most catalog.MaxOwned are answered).
+// ?ids=<album>,<album>,… (at most catalog.MaxOwned are answered).
 // libraryOk is false when SoulSync could not be asked.
 func (s *Server) handleOwned(w http.ResponseWriter, r *http.Request) {
 	var ids []string

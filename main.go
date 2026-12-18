@@ -4,11 +4,11 @@
 // once an approver says yes it goes to SoulSync, onto the asker's own wishlist
 // (or as their playlist), and SoulSync does the rest.
 //
-// Three sources, each doing what it is best at: MusicBrainz answers searches,
-// Lidarr's hosted metadata service gives an album's details and tracks (and
-// its image CDN the covers), and SoulSync says what is already in the library.
+// Everything comes from SoulSync: its own search, album and artist pages (in
+// the catalogue SoulSync searches, Spotify, iTunes or Deezer), and its library
+// check. Covers are fetched through soulseerr from those catalogues' image hosts.
 //
-// SoulSync is set by environment variables (see the README); the notification
+// SoulSync is set on the settings page or by environment variables; the notification
 // settings are on the settings page, where an environment variable can pin any
 // of them. There is login (authy): a local account, or OIDC, with roles from groups.
 // With the login switched off the server binds to loopback only by default.

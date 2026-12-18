@@ -156,8 +156,8 @@ func (s *Service) TracksEnabled() bool { return s.albums != nil && s.PlaylistsEn
 
 // SubmitTracks is someone asking for some tracks of an album. The album is read
 // from the catalog and the tracks looked up in its track list by recording, so
-// only real tracks of a real album can be asked for, described as MusicBrainz
-// describes them. Then it is the same flow as a playlist.
+// only real tracks of a real album can be asked for, described as SoulSync's
+// catalogue describes them. Then it is the same flow as a playlist.
 func (s *Service) SubmitTracks(ctx context.Context, p auth.Principal, albumID string, recordings []string) (Outcome, error) {
 	if !p.Role.AtLeast(auth.User) || p.Role == auth.None {
 		return Outcome{}, ErrForbidden

@@ -224,6 +224,16 @@ func TestDetailIsTheAlbumAsSoulSyncHasItWithEveryTrackMarked(t *testing.T) {
 	}
 }
 
+func TestDetailLinksOnlyToAnHTTPSPage(t *testing.T) {
+	c, src, _ := rig()
+	a := ternetNinja()
+	a.Album.URL = "javascript:alert(1)"
+	src.albums["spotify:0BIqGyO8QPN16XKQ1e9eD2"] = a
+	if d, _ := c.Detail(context.Background(), "spotify:0BIqGyO8QPN16XKQ1e9eD2"); d.SourceURL != "" {
+		t.Errorf("link %q", d.SourceURL)
+	}
+}
+
 func TestDetailOrdersDiscsAndTracks(t *testing.T) {
 	c, _, _ := rig()
 	d, _ := c.Detail(context.Background(), "itunes:1097861387")

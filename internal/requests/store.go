@@ -52,7 +52,7 @@ const (
 // PlaylistPrefix starts the AlbumID of a playlist request: "playlist:<source>:<key>".
 const PlaylistPrefix = "playlist:"
 
-// TracksPrefix starts the AlbumID of a track request: "tracks:<release group>:<pick>",
+// TracksPrefix starts the AlbumID of a track request: "tracks:<album>:<pick>",
 // where pick names the set of tracks, so asking for the same tracks again is the
 // same request and asking for others is another.
 const TracksPrefix = "tracks:"
@@ -61,8 +61,8 @@ const TracksPrefix = "tracks:"
 type Record struct {
 	ID       int64  `json:"id"`
 	Kind     Kind   `json:"kind"`
-	AlbumID  string `json:"albumId"`  // MusicBrainz release-group ID; for a playlist, PlaylistPrefix + source + ":" + key
-	ArtistID string `json:"artistId"` // the artist's MusicBrainz ID, as the album's card carried it
+	AlbumID  string `json:"albumId"`  // "<source>:<id>" (a MusicBrainz release group in older requests); for a playlist, PlaylistPrefix + source + ":" + key
+	ArtistID string `json:"artistId"` // the artist's "<source>:<id>" as the album's card carried it (MusicBrainz in older requests)
 	Title    string `json:"title"`    // a playlist's name
 	Artist   string `json:"artist"`   // a playlist's owner
 	State    State  `json:"state"`

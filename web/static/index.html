@@ -71,7 +71,6 @@
         <img class="artist-photo" v-if="artist?.photo" :src="artist?.photo" alt="" @error="$event.target.remove()">
         <div class="artist-head-text">
           <h1>{{ artist?.name || 'Artist' }} <span class="kind-pill artist head-pill">Artist</span></h1>
-          <p class="lede" v-if="artist?.disambiguation || artist?.type">{{ [artist?.type, artist?.disambiguation].filter(Boolean).join(' · ') }}</p>
         </div>
       </div>
     </div>
@@ -173,8 +172,8 @@
     </div>
     <div class="artist-strip" v-else-if="!artist && artistHits.length" aria-label="Artists">
       <button type="button" class="artist-chip" v-for="h in artistHits" :key="h.id" @click="openArtist(h)" :aria-label="'Show albums by ' + h.name">
-        <span class="avatar" :style="{ '--hue': hueFor(h.name) }" aria-hidden="true">{{ h.name.trim().charAt(0).toUpperCase() }}<img class="avatar-img" :src="'/api/artist/' + h.id + '/photo?size=96'" alt="" loading="lazy" @error="$event.target.remove()"></span>
-        <span class="artist-chip-text"><span class="name">{{ h.name }}</span><span class="sub" v-if="h.disambiguation || h.type">{{ h.disambiguation || h.type }}</span></span>
+        <span class="avatar" :style="{ '--hue': hueFor(h.name) }" aria-hidden="true">{{ h.name.trim().charAt(0).toUpperCase() }}<img class="avatar-img" v-if="h.photo" :src="h.photo" alt="" loading="lazy" @error="$event.target.remove()"></span>
+        <span class="artist-chip-text"><span class="name">{{ h.name }}</span></span>
         <span class="kind-pill artist">Artist</span>
       </button>
     </div>
@@ -192,7 +191,7 @@
       <p class="note-text" v-if="artist?.albums.length && !artist?.libraryOk">The library could not be checked, so availability is not shown.</p>
       <div class="empty" v-if="!artistLoading && !artistError && !artist?.albums.length">
         <span class="title">No albums</span>
-        <span class="sub">The metadata service lists no albums for this artist.</span>
+        <span class="sub">SoulSync's catalogue lists no albums for this artist.</span>
       </div>
     </div>
     <div class="contents" v-else>
@@ -205,6 +204,7 @@
       <p class="note-text" v-if="albums.length && !libraryOk">The library could not be checked, so availability is not shown.</p>
     </div>
 
+    <p class="note-text searching" v-if="loading && !artist" role="status">Searching SoulSync…</p>
     <div class="poster-grid" v-if="(loading && !artist) || (artistLoading && artist && !artist.albums.length)" role="status" aria-label="Loading">
       <div class="poster-card sk" v-for="i in 8" :key="i" aria-hidden="true">
         <div class="sk-cover sk-block"></div>
@@ -589,7 +589,7 @@
       <div class="req-row" :class="{ dragging: drag && drag.active && drag.id === r.id }" :style="rowShift(r) ? { transform: 'translateX(' + rowShift(r) + 'px)' } : null"
            @pointerdown="swipeStart($event, r)" @pointermove="swipeMove($event, r)" @pointerup="swipeEnd($event, r)" @pointercancel="drag = null">
         <button type="button" class="req-open" @click="openRequest(r)" :aria-label="'Open ' + r.title">
-          <span class="req-cover cover" :style="{ '--hue': hueFor(r.title) }"><span class="cover-fallback">{{ r.title }}</span><img v-if="r.kind !== 'playlist' || r.image" :src="r.kind === 'playlist' ? r.image : '/api/cover/' + reqAlbum(r)" alt="" loading="lazy" referrerpolicy="no-referrer" @error="$event.target.remove()"></span>
+          <span class="req-cover cover" :style="{ '--hue': hueFor(r.title) }"><span class="cover-fallback">{{ r.title }}</span><img v-if="reqCover(r)" :src="reqCover(r)" alt="" loading="lazy" referrerpolicy="no-referrer" @error="$event.target.remove()"></span>
         </button>
         <div class="req-text">
           <div class="title">{{ reqSubject(r) }}</div>
@@ -652,14 +652,12 @@
           <div class="sheet-details" v-if="detail">
             <dl class="facts">
               <div v-if="detail.released"><dt>Released</dt><dd>{{ detail.released }}</dd></div>
-              <div v-if="detail.rating"><dt>Rating</dt><dd>{{ detail.rating.value.toFixed(1) }} / 10 <span class="faint">({{ detail.rating.votes }} votes)</span></dd></div>
+              <div v-if="detail.label"><dt>Label</dt><dd>{{ detail.label }}</dd></div>
               <div v-if="detail.library"><dt>In library</dt><dd v-if="detail.library.tracksTotal">{{ detail.library.tracksHave }} of {{ detail.library.tracksTotal }} tracks<span v-if="detail.library.sizeOnDisk" class="faint"> · {{ fmtSize(detail.library.sizeOnDisk) }}</span></dd>
                 <dd v-else>Just added <span class="faint">· details are still being fetched</span></dd></div>
             </dl>
             <div class="genres" v-if="detail.genres.length"><span class="tag" v-for="g in detail.genres">{{ g }}</span></div>
-            <p class="overview" v-if="detail.overview">{{ detail.overview }}</p>
-            <p class="overview" v-if="detail.disambiguation">{{ detail.disambiguation }}</p>
-            <p class="note-text" v-if="!detail.metadataOk">Details are not available for this album right now: the metadata service has none, or did not answer.</p>
+            <p class="note-text" v-if="!detail.metadataOk">Details are not available for this album right now: SoulSync has none, or did not answer.</p>
             <p class="note-text" v-if="!detail.libraryOk">The library could not be checked, so availability is not shown.</p>
             <div class="request" v-if="detail.pendingRequest && canApprove()">
               <p class="note-text">Requested by {{ detail.pendingRequest?.requester?.name }} {{ ago(detail.pendingRequest?.createdAt) }}. It is waiting for an approver.</p>
@@ -685,7 +683,8 @@
               <p class="ok-text" v-if="requestNote">{{ requestNote }}</p>
               <p class="error-text" v-if="requestError && !reqDialog" role="alert">{{ requestError }}</p>
             </div>
-            <a class="ext-link" :href="detail.musicbrainzUrl" target="_blank" rel="noopener noreferrer">View on MusicBrainz &#8599;</a>          </div>
+            <a class="ext-link" v-if="detail.sourceUrl" :href="detail.sourceUrl" target="_blank" rel="noopener noreferrer">View on {{ detail.sourceName || 'its source' }} &#8599;</a>
+          </div>
           <div class="sheet-details" v-if="!detail && detailLoading" role="status" aria-label="Loading details">
             <div class="sk-facts" aria-hidden="true">
               <div v-for="i in (view().status ? 3 : 2)" :key="i"><span class="sk-line w30"></span><span class="sk-line w55"></span></div>
