@@ -314,6 +314,9 @@ type Track struct {
 	// Artist is the track's own artist when it is not the album's (a guest, or
 	// anyone on a compilation). Empty means the album's.
 	Artist string `json:"artist,omitempty"`
+	// Artists is everyone credited on the track, one by one, as a request sends
+	// them to SoulSync. Not sent to the page.
+	Artists []string `json:"-"`
 }
 
 // TrackSource says where a track list came from.
@@ -371,6 +374,9 @@ func trackList(a soulsync.AlbumWithTracks) TrackList {
 	tracks := make([]Track, 0, len(a.Tracks))
 	for _, t := range a.Tracks {
 		tr := Track{Disc: t.Disc, Number: strconv.Itoa(t.Number), Title: t.Name, DurationMs: t.DurationMs}
+		for _, a := range t.Artists {
+			tr.Artists = append(tr.Artists, a.Name)
+		}
 		if soulsync.ValidRawID(t.ID) {
 			tr.Recording = t.ID
 		}
@@ -411,7 +417,7 @@ func (c *Catalog) markOwned(ctx context.Context, d *Detail) {
 	}
 	tracks := make([]soulsync.Named, len(d.Tracks.Tracks))
 	for i, t := range d.Tracks.Tracks {
-		tracks[i] = soulsync.Named{Name: t.Title, Artist: firstArtist(t.Artist, d.Artist)}
+		tracks[i] = soulsync.Named{Name: t.Title, Artist: mainArtist(t, d.Artist)}
 	}
 	albumIn, tracksIn, err := c.lib.LibraryCheck(ctx, []soulsync.Named{{Name: d.Title, Artist: d.Artist}}, tracks)
 	if err != nil {
@@ -438,14 +444,16 @@ func (c *Catalog) markOwned(ctx context.Context, d *Detail) {
 	}
 }
 
-// firstArtist is the track's first credited artist (the library files a track
+// mainArtist is the track's first credited artist (the library files a track
 // under its main artist), else the album's.
-func firstArtist(track, album string) string {
-	if track == "" {
-		return album
+func mainArtist(t Track, album string) string {
+	if len(t.Artists) > 0 && t.Artists[0] != "" {
+		return t.Artists[0]
 	}
-	first, _, _ := strings.Cut(track, ", ")
-	return first
+	if t.Artist != "" {
+		return t.Artist
+	}
+	return album
 }
 
 // Ownership is how much of an album's track list is in the library. Total is 0
@@ -514,7 +522,7 @@ func (c *Catalog) Owned(ctx context.Context, ids []string) (map[string]Ownership
 		albums = append(albums, soulsync.Named{Name: a.Album.Name, Artist: a.Album.Artist})
 		from := len(tracks)
 		for _, t := range trackList(*a).Tracks {
-			tracks = append(tracks, soulsync.Named{Name: t.Title, Artist: firstArtist(t.Artist, a.Album.Artist)})
+			tracks = append(tracks, soulsync.Named{Name: t.Title, Artist: mainArtist(t, a.Album.Artist)})
 		}
 		spans[i] = span{album: len(albums) - 1, from: from, to: len(tracks)}
 	}

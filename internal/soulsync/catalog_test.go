@@ -189,11 +189,14 @@ func TestCatalogNeedsSoulSync(t *testing.T) {
 func TestAWishFromTheCatalogueIsNamedAsSoulSyncNamesIt(t *testing.T) {
 	w := Wish{AlbumID: "spotify:7hmXhdydYrG7UPqvyCH0j1", ReleaseID: "7hmXhdydYrG7UPqvyCH0j1", Source: "spotify",
 		Cover: "https://i.scdn.co/image/julesne", Album: "Julesne", AlbumArtist: "Magnus Millang", Type: "Single", Date: "2018-11-30", TrackTotal: 1,
-		Tracks: []WishTrack{{Recording: "6xgoyeTQWGuc05kKv87DXz", Title: "Julesne", Artist: "Magnus Millang, Jack Oliver", Disc: 1, Number: 1}}}
+		Tracks: []WishTrack{{Recording: "6xgoyeTQWGuc05kKv87DXz", Title: "Julesne", Artist: "Magnus Millang, Jack Oliver", Artists: []string{"Magnus Millang", "Jack Oliver"}, Disc: 1, Number: 1}}}
 	d := w.trackData(w.Tracks[0])
 	album := d["album"].(map[string]any)
 	if d["source"] != "spotify" || d["id"] != "6xgoyeTQWGuc05kKv87DXz" || album["id"] != "7hmXhdydYrG7UPqvyCH0j1" || album["album_type"] != "single" {
 		t.Errorf("track data %v", d)
+	}
+	if as := d["artists"].([]map[string]string); len(as) != 2 || as[1]["name"] != "Jack Oliver" {
+		t.Errorf("each artist on their own: %v", d["artists"])
 	}
 	if imgs := album["images"].([]map[string]any); len(imgs) != 1 || imgs[0]["url"] != "https://i.scdn.co/image/julesne" {
 		t.Errorf("cover %v", album["images"])

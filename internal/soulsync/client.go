@@ -391,12 +391,15 @@ type Wish struct {
 
 // WishTrack is one track of a Wish.
 type WishTrack struct {
-	Recording  string `json:"recording"` // the track's ID in the wish's source (a MusicBrainz recording in old requests)
-	Title      string `json:"title"`
-	Artist     string `json:"artist"`
-	Disc       int    `json:"disc"`
-	Number     int    `json:"number"`
-	DurationMs int    `json:"durationMs,omitempty"`
+	Recording string `json:"recording"` // the track's ID in the wish's source (a MusicBrainz recording in old requests)
+	Title     string `json:"title"`
+	Artist    string `json:"artist"`
+	// Artists is everyone credited on the track, one by one (requests from SoulSync's
+	// catalogue); when empty, Artist (or the album's artist) is the one.
+	Artists    []string `json:"artists,omitempty"`
+	Disc       int      `json:"disc"`
+	Number     int      `json:"number"`
+	DurationMs int      `json:"durationMs,omitempty"`
 }
 
 // albumType is the release type in the words SoulSync's wishlist uses (Spotify's).
@@ -441,10 +444,17 @@ func (w Wish) trackData(t WishTrack) map[string]any {
 	if artist == "" {
 		artist = w.AlbumArtist
 	}
+	artists := []map[string]string{{"name": artist}}
+	if len(t.Artists) > 0 {
+		artists = artists[:0]
+		for _, a := range t.Artists {
+			artists = append(artists, map[string]string{"name": a})
+		}
+	}
 	d := map[string]any{
 		"id":           t.Recording,
 		"name":         t.Title,
-		"artists":      []map[string]string{{"name": artist}},
+		"artists":      artists,
 		"album":        album,
 		"track_number": t.Number,
 		"disc_number":  t.Disc,

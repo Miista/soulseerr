@@ -255,7 +255,7 @@ func wishFor(d catalog.Detail, recordings []string) (soulsync.Wish, error) {
 			n = i + 1
 		}
 		w.Tracks = append(w.Tracks, soulsync.WishTrack{
-			Recording: t.Recording, Title: t.Title, Artist: t.Artist, Disc: max(t.Disc, 1), Number: n, DurationMs: t.DurationMs,
+			Recording: t.Recording, Title: t.Title, Artist: t.Artist, Artists: t.Artists, Disc: max(t.Disc, 1), Number: n, DurationMs: t.DurationMs,
 		})
 	}
 	if len(found) != len(picked) {
