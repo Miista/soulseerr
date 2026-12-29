@@ -3,13 +3,13 @@ module github.com/Miista/soulseerr
 go 1.26.12
 
 require (
-	github.com/miista/authy v0.1.3
+	github.com/miista/authy v0.1.4
 	github.com/rs/zerolog v1.35.1
 )
 
 require (
 	github.com/coreos/go-oidc/v3 v3.21.0 // indirect
-	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 )
